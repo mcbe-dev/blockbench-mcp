@@ -9,6 +9,7 @@ const int=(minimum,maximum)=>({type:'integer',minimum,maximum})
 const filename=ext=>({...str(90),pattern:'^[a-zA-Z0-9_-]+[.]'+ext+'$'})
 const size=max=>({width:int(64,max),height:int(64,max)})
 const live={
+  bb_tabs:['List live project IDs, workspace paths and unsaved or locked state.',{}],
   bb_actions:['List available editor actions, project and mode.',{}],
   bb_action:['Trigger one available action from bb_actions.',{id:str(64)},['id']],
   bb_ui_html:['Save inert editor HTML and return a fragment with data-bb references. Use a unique CSS selector to narrow the snapshot.',
@@ -52,7 +53,7 @@ function folder(dir){
   return dir
 }
 export async function runLive(root,name,args){
-  validate(name,args)
+  if(name!=='replace_saved_project')validate(name,args)
   const inbox=folder(path.join(process.env.APPDATA,'ModellingBlockbench','live'))
   const id=randomBytes(16).toString('hex')
   const base=path.join(inbox,id)

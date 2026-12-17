@@ -32,14 +32,29 @@ const file='sample.bbmodel',output='test_'+randomBytes(10).toString('hex')+'.bbm
 
 try{
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).protocolVersion,'2025-06-18')
-  assert.equal((await rpc('tools/list')).tools.length,13)
+  assert.equal((await rpc('tools/list')).tools.length,15)
   console.log(await call('bb_status'))
   assert.ok((await call('bb_list')).data.includes(file))
+  const nested='pack one/models/sample.bbmodel'
+  const folder=path.join(root,'pack one','models')
+  fs.mkdirSync(folder,{recursive:true})
+  fs.copyFileSync(path.join(root,file),path.join(root,nested))
+  fs.mkdirSync(path.join(folder,'RP','textures','entity'),{recursive:true})
+  fs.copyFileSync(path.join(textures,'sample.png'),path.join(folder,'RP','textures','entity','sample.png'))
+  fs.symlinkSync(folder,path.join(root,'alias'),'junction')
+  assert.deepEqual((await call('bb_list')).data,[nested,file])
+  assert.deepEqual((await call('bb_list',{recursive:false})).data,[file])
+  for(const bad of ['alias/sample.bbmodel','/sample.bbmodel','folder/../sample.bbmodel','C:/sample.bbmodel','sample.bbmodel:stream.bbmodel']){
+    await call('bb_inspect',{file:bad},true)
+  }
   const {revision,cubes}= (await call('bb_inspect',{file})).data
   const args={file,output,revision,texture:'sample.png',moves:[{uuid:cubes[0].uuid,by:[1,0,0]}]}
   await call('bb_inspect',{file:'../sample.bbmodel'},true)
   await call('bb_close',{confirm:false},true)
   await call('bb_variant',{...args,revision:'bad'},true)
+  await call('bb_variant',{...args,file:nested,output:'alias/bad.bbmodel'},true)
+  await call('bb_variant',{...args,file:nested,output:'pack one/models/copy.bbmodel'})
+  assert.ok(fs.existsSync(path.join(folder,'copy.bbmodel')))
   await call('bb_variant',args)
 
   assert.equal((await call('bb_inspect',{file:output})).data.cubes[0].from[0],cubes[0].from[0]+1)

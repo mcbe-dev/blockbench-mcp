@@ -1,3 +1,4 @@
+import {listModels,resolveFile} from './workspace.mjs'
 import {registerLive,isLive,runLive,content} from './live.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -19,7 +20,7 @@ function key(){
   if(!fs.existsSync(tokenPath)) fs.writeFileSync(tokenPath,randomBytes(32).toString('hex'),{flag:'wx'})
   return fs.readFileSync(tokenPath,'utf8')
 }
-const string={type:'string'}, file={...string,pattern:'^[a-zA-Z0-9_-]+[.]bbmodel$'}
+const string={type:'string'}, file={...string,minLength:1,description:'Workspace-relative .bbmodel path from bb_list'}
 const tools=[]
 function tool(name,description,properties={},required=Object.keys(properties)){
   tools.push({name,description,inputSchema:{type:'object',properties,required,additionalProperties:false}})
@@ -27,16 +28,33 @@ function tool(name,description,properties={},required=Object.keys(properties)){
 tool('bb_status','Check Blockbench and relay without opening the application.')
 tool('bb_launch','Launch Blockbench in the signed-in desktop session if closed.')
 tool('bb_close','Request normal Blockbench window close. Never force quit. Only on explicit request.',{confirm:{type:'boolean',const:true}})
-tool('bb_list','List workspace root .bbmodel files.')
+tool('bb_list','List workspace-relative model paths recursively.',{recursive:{type:'boolean',default:true}},[])
+tool('bb_replace_tab','Replace the active saved tab after checking its ID and the target file revision. Requires explicit confirmation.',{tab:string,file,revision:string,confirm:{type:'boolean',const:true}})
 tool('bb_open','Open a workspace model in Blockbench, launching if needed.',{file})
 tool('bb_inspect','Read cube positions, texture names, and revision without launching Blockbench.',{file})
 tool('bb_variant','Create a new copy with cube offsets and/or an embedded replacement PNG from RP/textures/entity. Does not overwrite.',{file,output:file,revision:string,texture:string,moves:{type:'array',items:{type:'object',properties:{uuid:string,by:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},required:['uuid','by'],additionalProperties:false}}},['file','output','revision'])
 registerLive(tool)
-function model(f){
-  if(typeof f!=='string'||!/^[a-zA-Z0-9_-]+\.bbmodel$/.test(f)) throw Error('Invalid model filename')
-  const p=path.join(root,f)
-  if(fs.existsSync(p)&&fs.realpathSync(p)!==p) throw Error('Links not allowed')
-  return p
+function model(f,output=false){
+  return resolveFile(root,f,'.bbmodel',output)
+}
+function tabInfo(t){
+  const relative=t.path && path.relative(root,t.path).split(path.sep).join('/')
+  let file=null
+  if(relative){
+    try{model(relative); file=relative}catch{}
+  }
+  let blocked=t.blocked||(!file?'No accessible workspace file':null)
+  if(!blocked && t.embedded?.length){
+    try{
+      const {textures}=JSON.parse(fs.readFileSync(model(file),'utf8'))
+      for(const {index,hash} of t.embedded){
+        const image=textures[index].source
+        if(!image.startsWith('data:image/')||createHash('sha256').update(image).digest('hex')!==hash)
+          blocked='Embedded texture differs from disk'
+      }
+    }catch{blocked='Cannot verify embedded textures'}
+  }
+  return {id:t.id,name:t.name,file,active:t.active,saved:t.saved,blocked}
 }
 function windows(close=false){
   const command=String.raw`$p=@(Get-Process -Name Blockbench -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId -and $_.Path -eq "$env:LOCALAPPDATA\Programs\Blockbench\Blockbench.exe" -and $_.MainWindowHandle -ne 0 }); ${close?'if ($p.Count -eq 1) { $p[0].CloseMainWindow() } else { "False" }':'$p.Count'}`
@@ -45,8 +63,25 @@ function windows(close=false){
 export async function action(name,a={},desktop={windows,spawn,exists:fs.existsSync}){
   const t=tools.find(t=>t.name===name)
   if(!t||t.inputSchema.required.some(k=>!Object.hasOwn(a,k))||Object.keys(a).some(k=>!Object.hasOwn(t.inputSchema.properties,k))) throw Error('Invalid tool or arguments')
+  if(name==='bb_tabs')return (await runLive(root,name,{})).map(tabInfo)
+  if(name==='bb_replace_tab'){
+    if(a.confirm!==true || typeof a.tab!=='string'||!a.tab)throw Error('Explicit tab ID and confirmation required')
+    const tabs=await runLive(root,'bb_tabs',{})
+    const source=tabs.find(t=>t.id===a.tab && t.active)
+    if(!source) throw Error('Active tab changed. Refresh bb_tabs.')
+    const info=tabInfo(source)
+    if(info.blocked)throw Error(info.blocked)
+    const target=model(a.file)
+    const buf=fs.readFileSync(target)
+    if(createHash('sha256').update(buf).digest('hex')!==a.revision)throw Error('Stale target revision')
+    const project=JSON.parse(buf)
+    if(!project?.meta?.model_format||!Array.isArray(project.elements)||!Array.isArray(project.textures)||!Array.isArray(project.outliner))
+      throw Error('Invalid Blockbench project')
+    const result=await runLive(root,'replace_saved_project',{tab:a.tab,source:source.path,target,project,verified:source.embedded})
+    return {...result,file:path.relative(root,target).split(path.sep).join('/')}
+  }
   if(isLive(name))return runLive(root,name,a)
-  if(name==='bb_list') return fs.readdirSync(root).filter(f=>/^[a-zA-Z0-9_-]+\.bbmodel$/.test(f))
+  if(name==='bb_list')return listModels(root,a.recursive)
   if(name==='bb_status') return {installed:desktop.exists(exe),windows:Number(desktop.windows()),workspace:root}
   if(name==='bb_close'){
     if(a.confirm!==true) throw Error('Explicit confirmation required')
@@ -75,7 +110,7 @@ export async function action(name,a={},desktop={windows,spawn,exists:fs.existsSy
   }
   if(a.texture){
     if(typeof a.texture!=='string'||!/^[a-zA-Z0-9_-]+\.png$/.test(a.texture)||project.textures.length!==1)throw Error('Expected one PNG texture')
-    const f=path.join(root,'RP','textures','entity',a.texture)
+    const f=resolveFile(root,path.join(path.dirname(a.file),'RP','textures','entity',a.texture),'.png')
     if(fs.realpathSync(f)!==f)throw Error('Links not allowed')
     const png=fs.readFileSync(f)
     if(png.toString('hex',0,8)!=='89504e470d0a1a0a'||png.readUInt32BE(16)!==project.resolution.width||png.readUInt32BE(20)!==project.resolution.height) throw Error('PNG resolution mismatch')
@@ -83,7 +118,7 @@ export async function action(name,a={},desktop={windows,spawn,exists:fs.existsSy
     delete tex.path; delete tex.relative_path
     Object.assign(tex,{name:a.texture,mode:'bitmap',source:'data:image/png;base64,'+png.toString('base64')})
   }
-  fs.writeFileSync(model(a.output),JSON.stringify(project,null,2)+'\n',{flag:'wx'})
+  fs.writeFileSync(model(a.output,true),JSON.stringify(project,null,2)+'\n',{flag:'wx'})
   return {created:a.output}
 }
 async function agent(){
@@ -143,7 +178,7 @@ async function stdio(){
       if(!Object.hasOwn(req,'id'))continue
       id=req.id
       switch(req.method){
-        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.1.0'}}});break
+        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.2.0'}}});break
         case 'ping':reply({result:{}});break
         case 'tools/list':reply({result:{tools}});break
         case 'tools/call':

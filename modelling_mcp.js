@@ -121,7 +121,67 @@
       }
     }
   }
-  async function dispatch(name,a) {
+  function tabBlocker(tab) {
+    if (!tab.save_path) return 'No saved project path'
+    if (tab.saved!==true) return 'Unsaved project'
+    if (tab.locked || tab.EditSession || tab.undo?.current_save) return 'Locked, shared or editing'
+    // Blockbench marks fromDataURL() textures unsaved on initial load.
+    // Embedded data must separately match the saved project's PNG bytes.
+    if (tab.textures?.some(t=>t.saved===false && (!t.internal || t.path || !t.source?.startsWith('data:image/'))))
+      return 'Unsaved external texture'
+    for (const items of [tab.animations,tab.animation_controllers]) {
+      if (items?.some(item=>item.saved===false)) return 'Unsaved texture or animation'
+    }
+    return null
+  }
+  function embedded(tab) {
+    return (tab.textures||[]).flatMap((t,index)=>t.saved===false && t.internal
+      ? [{index,hash:require('crypto').createHash('sha256').update(t.source||'').digest('hex')}] : [])
+  }
+  function tabs() {
+    return ModelProject.all.map(tab=>({
+      id:tab.uuid,name:tab.name,path:tab.save_path||null,active:Project===tab,
+      saved:tab.saved===true,embedded:embedded(tab),blocked:tabBlocker(tab)
+    }))
+  }
+  async function replaceTab({tab,source,target,project,verified},deadline) {
+    const old=Project
+    const path=require('path')
+    const same=(a,b)=>!!a && path.relative(a,b)===''
+    if (!old || old.uuid!==tab || old.save_path!==source) throw Error('Active tab changed')
+    const changed=()=>JSON.stringify(embedded(old))!==JSON.stringify(verified)
+    if (tabBlocker(old) || changed()) throw Error(tabBlocker(old)||'Embedded texture changed')
+    if (document.querySelector('#gif_recording_frame') || Screencam.processing_gif || Timeline.playing)
+      throw Error('Stop playback or recording first')
+    if (ModelProject.all.some(p=>p!==old && same(p.save_path,target))) throw Error('Target already open in another tab')
+    if (!Object.hasOwn(Formats,project.meta.model_format) || project.editor_state || project.meta.backup)
+      throw Error('Unsupported project format or backup')
+    const before=new Set(ModelProject.all)
+    const count=project.elements.length, textures=project.textures.length
+    let next
+    try {
+      // Use the native project codec so even a same-path reload gets a fresh tab.
+      Codecs.project.load(project,{path:target})
+      next=Project
+      if (!next || before.has(next) || !same(next.save_path,target) ||
+          next.elements.length!==count || next.textures.length!==textures ||
+          next.format.id!==project.meta.model_format) throw Error('Replacement did not load completely')
+      await Promise.all(next.textures.map(t=>t.img?.decode?.()))
+      if (Project!==next || !ModelProject.all.includes(old) || old.save_path!==source ||
+          old.uuid!==tab || changed() || tabBlocker(old) || tabBlocker(next) || next.textures.some(t=>t.error) ||
+          Date.now()>deadline-1000) throw Error('Tab state changed or assets failed to load')
+      // No forced close. The editor retains its own save and lock checks.
+      if (!await old.close() || ModelProject.all.includes(old)) throw Error('Source tab was not closed')
+      if (Project!==next) next.select()
+      return {replaced:tab,active:next.uuid}
+    } catch (error) {
+      if (Project===next && ModelProject.all.includes(old)) old.select()
+      throw error
+    }
+  }
+  async function dispatch(name,a,deadline) {
+    if(name==='bb_tabs') return tabs()
+    if(name==='replace_saved_project') return replaceTab(a,deadline)
     if(name==='bb_ui_html') return snapshot(a)
     if(name==='bb_ui_interact') return interact(a)
     if(name==='bb_actions')return {version:Blockbench.version,project:Project?.name,mode:Modes.selected?.id,
@@ -134,7 +194,7 @@
     throw Error('Action unavailable')
   }
   Plugin.register('modelling_mcp',{
-    title:'Modelling MCP', author:'mcbe-dev',version:'1.0.2',variant:'desktop',min_version:'5.2.4',
+    title:'Modelling MCP', author:'mcbe-dev',version:'1.1.1',variant:'desktop',min_version:'5.2.4',
     description:'Inspect the editor, operate controls and export active previews using a local MCP bridge.',
     onload(){
       const path=require('path')
@@ -164,7 +224,7 @@
         try {
           fs.writeFileSync(inbox,'')
           let reply
-          try{reply={result:await dispatch(name,args)}}catch(e){reply={error:String(e)}}
+          try{reply={result:await dispatch(name,args,deadline)}}catch(e){reply={error:String(e)}}
           if(Date.now()>deadline)return
           fs.writeFileSync(file(id+'.tmp'),JSON.stringify(reply))
           fs.renameSync(file(id+'.tmp'),file(id+'.res'))

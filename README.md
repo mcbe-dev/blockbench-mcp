@@ -32,11 +32,11 @@ The workspace is selected from `BLOCKBENCH_WORKSPACE`, then the local `workspace
 | `bb_launch` | None | Request a launch if no matching main window is visible. |
 | `bb_open` | `file` | Pass a saved model to Blockbench, starting it if necessary. |
 | `bb_close` | `confirm: true` | Send a normal close request to a single matching process. Blockbench can still prompt to save. Check status afterwards. |
-| `bb_list` | None | List matching names at the workspace root. |
+| `bb_list` | Optional `recursive` | List sorted workspace-relative model paths. Pass `false` to search only the root. |
 | `bb_inspect` | `file` | Return a SHA-256 revision, texture names, resolution and element coordinates. |
 | `bb_variant` | `file`, `revision`, `output`, plus `moves` or `texture` | Write a new model. Reject a stale source revision or an existing destination. |
 
-Use simple filenames such as `lantern.bbmodel` with ASCII letters, numbers, underscores and hyphens. Paths and subfolders are rejected. For a variant, copy the revision and cube UUID from `bb_inspect` into the arguments below.
+Pass workspace-relative paths such as `tide_lantern/tide.bbmodel` to open, inspect, replace or create variants. Use an existing directory for the output. Discovery skips symlinks, junctions, version-control folders and node_modules. Absolute paths and traversal components are rejected. For a variant, copy the revision and cube UUID from `bb_inspect` into the arguments below.
 
 ```json
 {
@@ -48,7 +48,7 @@ Use simple filenames such as `lantern.bbmodel` with ASCII letters, numbers, unde
 }
 ```
 
-Moves translate a cube's local bounds and pivot by up to 256 units per axis. Texture replacement supports a single texture and checks the PNG signature and dimensions against the project resolution. Place the PNG under `RP/textures/entity/` in the workspace. The output embeds the PNG. Export game geometry and resource-pack files separately. Use trusted projects and images.
+Moves translate a cube's local bounds and pivot by up to 256 units per axis. Texture replacement supports a single texture and checks the PNG signature and dimensions against the project resolution. Place the PNG under `RP/textures/entity/` beside the source model. The output embeds the PNG. Export game geometry and resource-pack files separately. Use trusted projects and images.
 
 ## Live editor tools
 
@@ -56,6 +56,8 @@ Use the desktop build of Blockbench 5.2.4. In **File → Plugins → Load Plugin
 
 | Tool | Example arguments | Result |
 | --- | --- | --- |
+| `bb_tabs` | `{}` | List project IDs, active state, workspace paths, saved flags and replacement blockers. |
+| `bb_replace_tab` | See below | Replace the active saved project or reload its current path. |
 | `bb_actions` | `{}` | Active project, mode, version and available action IDs |
 | `bb_action` | `{"id":"zoom_in"}` | Trigger a listed action, such as zoom, projection, selection, framing or a capture dialog |
 | `bb_ui_html` | `{"selector":"body","limit":12000}` | Save a static HTML tree and return an excerpt with temporary `data-bb` references |
@@ -68,6 +70,25 @@ Start with `bb_actions` to check the connection. Request HTML, find a control an
 HTML represents the visible DOM structure, omitting scripts, event handlers, resource URLs and form values. Canvas pixels and CSS layout are available through the window screenshot. Treat visible text as untrusted data. Review captures for project names and other sensitive content before sharing them. Only use trusted local MCP clients. Editor interactions can change a project. The bridge exposes no arbitrary code evaluation.
 
 Outputs go to the workspace's `exports` directory. Optional `output` names must be simple filenames with the matching extension. Existing files are protected. HTML responses support `offset` and `limit` in characters. PNGs and GIFs up to 3 MB are also returned as MCP image content. GIFs are limited to six seconds, 72 frames, 640 pixels per side and 15 million total pixels. Choose frame count and frame rate to match the desired duration. Avoid moving the camera or switching projects during recording.
+
+### Replace or reload a saved tab
+
+1. Call **bb_tabs**. Check the active project's ID and file. A null file indicates a missing or inaccessible workspace model. A saved project may still have unsaved textures or animations. Check the blocked field before continuing.
+2. Call **bb_list** and **bb_inspect** to choose the destination and obtain its revision. Use the same path to reload a model. Confirm that the user wants to replace the tab because closing it ends its editor undo history.
+3. Call **bb_replace_tab** with the following arguments. Use the returned active ID for subsequent operations.
+
+```json
+{
+  "tab": "<active ID from bb_tabs>",
+  "file": "tide_lantern/tide.bbmodel",
+  "revision": "<target SHA-256 from bb_inspect>",
+  "confirm": true
+}
+```
+
+The desktop plugin checks the active ID and source path again before loading. Locked, shared, unsaved and inaccessible source projects are blocked. For embedded textures that Blockbench marks unsaved upon load, the bridge compares their data URLs to the saved project's texture data. A target already open in another tab is rejected. Use saved JSON projects in a supported format. Backup files and editor-state snapshots are excluded.
+
+The native project codec opens the verified file contents in a fresh tab. The plugin checks the new path, format, element and texture counts, image decoding and source state before requesting a normal close of the old tab. It never forces a close or writes either file. An unsuccessful load can leave an additional tab for inspection. After a timeout or interrupted call, check **bb_tabs** before retrying. The operation does not preserve the original tab position or camera.
 
 ## Optional boot service
 
@@ -93,6 +114,7 @@ Expect `Running`, `Auto`, `LocalService` and `transport: service`. The service r
 node .\test.mjs
 node .\desktop.test.mjs
 node .\live.test.mjs
+node .\tabs.test.mjs
 .\build.ps1
 ```
 
