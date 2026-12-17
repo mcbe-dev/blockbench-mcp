@@ -7,8 +7,8 @@
   const blocked = 'script,style,link,meta,iframe,webview,object,embed,template,noscript,' +
     'input[type=password],input[type=hidden],input[type=file],textarea,[contenteditable=true],'+
     '[autocomplete*=password],#plugin_browser,#settings,#login'
-  const visible = el => el.isConnected && el.getClientRects().length &&
-    !el.closest(blocked+', [hidden], [inert]') && getComputedStyle(el).visibility === 'visible'
+  const visible = el => el.isConnected && (el.getClientRects().length || getComputedStyle(el).display==='contents') &&
+    !el.closest(blocked+', [inert]') && getComputedStyle(el).visibility === 'visible'
   function snapshot(a) {
     const roots = document.querySelectorAll(a.selector || 'body')
     if (roots.length !== 1) throw Error('Select exactly one container, found '+roots.length)
@@ -134,7 +134,7 @@
     throw Error('Action unavailable')
   }
   Plugin.register('modelling_mcp',{
-    title:'Modelling MCP', author:'mcbe-dev',version:'1.0.0',variant:'desktop',min_version:'5.2.4',
+    title:'Modelling MCP', author:'mcbe-dev',version:'1.0.2',variant:'desktop',min_version:'5.2.4',
     description:'Inspect the editor, operate controls and export active previews using a local MCP bridge.',
     onload(){
       const path=require('path')
@@ -143,20 +143,29 @@
       if(!fs)return
       fs.mkdirSync(scope,{recursive:true})
       const file=name=>path.join(scope,name)
+      Blockbench.showQuickMessage('Modelling MCP ready', 1800)
+      // Reuse a plugin-created inbox. Some desktop builds only enumerate
+      // files created by the plugin in a scoped filesystem.
+      const inbox=file('inbox.json')
+      if(!fs.existsSync(inbox))fs.writeFileSync(inbox,'')
+      let last=''
       timer=setInterval(async()=>{
-        if(busy||!document.hasFocus()&&document.visibilityState==='hidden')return
-        const request=fs.readdirSync(scope).find(f=>/^[a-f0-9]{32}\.req$/.test(f))
-        if(!request)return
+        if(busy)return
+        let req
+        try {
+          const raw=fs.readFileSync(inbox,'utf8')
+          if(!raw||raw===last)return
+          req=JSON.parse(raw)
+          last=raw
+        } catch { return } // The sender may still be writing the envelope.
+        const {id,deadline,name,args}=req??{}
+        if(typeof id!=='string'||!/^[a-f0-9]{32}$/.test(id)||!Number.isFinite(deadline)||Date.now()>deadline)return
         busy=true
-        const id=request.slice(0,32)
-        try{
-          fs.renameSync(file(request),file(id+'.work'))
-          const req=JSON.parse(fs.readFileSync(file(id+'.work'),'utf8'))
-          fs.unlinkSync(file(id+'.work'))
-          if(Date.now()>req.deadline)return
+        try {
+          fs.writeFileSync(inbox,'')
           let reply
-          try{reply={result:await dispatch(req.name,req.args)}}catch(e){reply={error:String(e)}}
-          if(Date.now()>req.deadline)return
+          try{reply={result:await dispatch(name,args)}}catch(e){reply={error:String(e)}}
+          if(Date.now()>deadline)return
           fs.writeFileSync(file(id+'.tmp'),JSON.stringify(reply))
           fs.renameSync(file(id+'.tmp'),file(id+'.res'))
         }catch(e){console.warn('Modelling MCP',String(e))}finally{busy=false}

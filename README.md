@@ -52,7 +52,7 @@ Moves translate a cube's local bounds and pivot by up to 256 units per axis. Tex
 
 ## Live editor tools
 
-Use the desktop build of Blockbench 5.2.4. In **File → Plugins → Load Plugin from File**, select [modelling_mcp.js](modelling_mcp.js) from this checkout. Review the local plugin prompt and the folder request for `%APPDATA%\ModellingBlockbench\live`. The plugin uses that folder to exchange short-lived requests and responses. Granting access for one session is enough for a test. Keep the editor visible and use a single Blockbench window. If upgrading from the file-only bridge, restart the Node agent and MCP client. The service executable is unchanged.
+Use the desktop build of Blockbench 5.2.4. In **File → Plugins → Load Plugin from File**, select [modelling_mcp.js](modelling_mcp.js) from this checkout. Review the local plugin prompt and the folder request for `%APPDATA%\ModellingBlockbench\live`. The plugin creates inbox.json in that folder. A single writer sends one request at a time, and the editor clears the inbox before dispatch. Wait for a capture to finish before sending another command. Granting access for one session is enough for a test. Keep the editor visible and use a single Blockbench window. When upgrading, reload Modelling MCP in the Plugins dialog and restart the Node agent and MCP client. The service executable is unchanged.
 
 | Tool | Example arguments | Result |
 | --- | --- | --- |

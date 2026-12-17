@@ -19,13 +19,17 @@ const el={isConnected:true,id:'test',className:'',getClientRects:()=>[{}],
 let start
 const doc={createElement:()=>({dataset:{},append(){}}),head:{append(){}},body:{append(){}},
   documentElement:{outerHTML:'<html><body>Mock editor</body></html>'}}
+// Blockbench can omit client-created request files from scoped directory
+// listings. The plugin must create the shared inbox before the client writes.
+const requireModule=createRequire(import.meta.url)
+const scopedFs={...fs,readdirSync:()=>[]}
 const api={
-  Plugin:{register(id,p){plugin=p}},SystemInfo:{appdata_directory:root},require:createRequire(import.meta.url),
+  Plugin:{register(id,p){plugin=p}},SystemInfo:{appdata_directory:root},require:id=>id==='fs'?scopedFs:requireModule(id),
   document:{hasFocus:()=>true,querySelectorAll:s=>s==='duplicate'?[el,el]:[el],
     querySelector:s=>s==='#gif_recording_frame'&&start?{querySelector:()=>({click:start})}:null,
     elementFromPoint:()=>el,implementation:{createHTMLDocument:()=>doc}},
   BarItems:{zoom_in:{trigger(){zoom++}}},Condition:()=>true,Project:{name:'sample'},
-  Blockbench:{version:'fixture'},Modes:{selected:{id:'edit'}},getComputedStyle:()=>({visibility:'visible'}),
+  Blockbench:{version:'fixture',showQuickMessage(){}},Modes:{selected:{id:'edit'}},getComputedStyle:()=>({visibility:'visible'}),
   Screencam:{gif_crop:{},async advancedScreenshot(p,opts,cb){cb('data:image/png;base64,'+png)},
     async createGif(opts,cb){start=()=>cb('data:image/gif;base64,'+gif)}},
   Preview:{selected:{camera:{position:point},controls:{target:point}}},
@@ -35,7 +39,11 @@ vm.runInNewContext(fs.readFileSync(new URL('./modelling_mcp.js',import.meta.url)
 const call=(name,args={})=>runLive(root,name,args)
 try{
   plugin.onload()
-  assert.deepEqual((await call('bb_actions')).actions,['zoom_in'])
+  assert.ok(fs.existsSync(path.join(root,'ModellingBlockbench','live','inbox.json')))
+  const first=call('bb_actions')
+  await assert.rejects(call('bb_actions'),/Editor busy/)
+  assert.deepEqual((await first).actions,['zoom_in'])
+  assert.equal(fs.readFileSync(path.join(root,'ModellingBlockbench','live','inbox.json'),'utf8'),'')
   await call('bb_action',{id:'zoom_in'})
   assert.equal(zoom,1)
   await assert.rejects(call('bb_action',{id:'delete'}))

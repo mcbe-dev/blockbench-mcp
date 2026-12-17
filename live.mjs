@@ -60,9 +60,13 @@ export async function runLive(root,name,args){
   const file=ext&&path.join(folder(path.join(root,'exports')),args.output||name+'-'+id.slice(0,12)+'.'+ext)
   if(file&&fs.existsSync(file))throw Error('Output already exists')
   const deadline=Date.now()+(ext==='gif'?17000:6500)
+  const mailbox=path.join(inbox,'inbox.json')
+  const lock=path.join(inbox,'writer.lock')
+  if(!fs.existsSync(mailbox))throw Error('Install or reload the Modelling MCP plugin in Blockbench')
+  if(fs.existsSync(lock)&&Date.now()-fs.statSync(lock).mtimeMs>30000)fs.rmSync(lock,{force:true})
+  try{fs.writeFileSync(lock,id,{flag:'wx'})}catch{throw Error('Editor busy. Retry after the current capture.')}
   try{
-    fs.writeFileSync(base+'.new',JSON.stringify({deadline,name,args}),{flag:'wx'})
-    fs.renameSync(base+'.new',base+'.req')
+    fs.writeFileSync(mailbox,JSON.stringify({id,deadline,name,args}))
     while(!fs.existsSync(base+'.res')){
       if(Date.now()>deadline)throw Error('No editor reply. Open Blockbench, load modelling_mcp.js, allow the live folder and keep the window visible. Check the editor before retrying.')
       await wait(65)
@@ -83,7 +87,8 @@ export async function runLive(root,name,args){
     fs.writeFileSync(file,bytes,{flag:'wx'})
     return {file,bytes:bytes.length,mimeType:'image/'+ext}
   }finally{
-    for(const suffix of ['.new','.req','.res'])fs.rmSync(base+suffix,{force:true})
+    fs.rmSync(base+'.res',{force:true})
+    if(fs.readFileSync(lock,'utf8')===id)fs.unlinkSync(lock)
   }
 }
 // Resolve image bytes after the relay returns to stay below its 1 MiB line limit.
