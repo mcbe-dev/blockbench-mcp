@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import vm from 'node:vm'
+import {createRequire} from 'node:module'
+import {runLive,content} from './live.mjs'
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'bb-live-'))
+process.env.APPDATA=root
+let plugin,zoom=0,clicked=0
+const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const gif='R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+const point={clone(){return this},copy(){}}
+const el={isConnected:true,id:'test',className:'',getClientRects:()=>[{}],
+  closest:s=>s.startsWith('#interface')?{}:null,
+  contains:x=>x===el,getBoundingClientRect:()=>({x:0,y:0,width:10,height:10}),
+  click(){clicked++},getAttribute:()=>null,hasAttribute:()=>false,localName:'button',childNodes:[]}
+let start
+const doc={createElement:()=>({dataset:{},append(){}}),head:{append(){}},body:{append(){}},
+  documentElement:{outerHTML:'<html><body>Mock editor</body></html>'}}
+const api={
+  Plugin:{register(id,p){plugin=p}},SystemInfo:{appdata_directory:root},require:createRequire(import.meta.url),
+  document:{hasFocus:()=>true,querySelectorAll:s=>s==='duplicate'?[el,el]:[el],
+    querySelector:s=>s==='#gif_recording_frame'&&start?{querySelector:()=>({click:start})}:null,
+    elementFromPoint:()=>el,implementation:{createHTMLDocument:()=>doc}},
+  BarItems:{zoom_in:{trigger(){zoom++}}},Condition:()=>true,Project:{name:'sample'},
+  Blockbench:{version:'fixture'},Modes:{selected:{id:'edit'}},getComputedStyle:()=>({visibility:'visible'}),
+  Screencam:{gif_crop:{},async advancedScreenshot(p,opts,cb){cb('data:image/png;base64,'+png)},
+    async createGif(opts,cb){start=()=>cb('data:image/gif;base64,'+gif)}},
+  Preview:{selected:{camera:{position:point},controls:{target:point}}},
+  Timeline:{},Animator:{open:false},crypto,console,setInterval,clearInterval,setTimeout,clearTimeout
+}
+vm.runInNewContext(fs.readFileSync(new URL('./modelling_mcp.js',import.meta.url),'utf8'),api)
+const call=(name,args={})=>runLive(root,name,args)
+try{
+  plugin.onload()
+  assert.deepEqual((await call('bb_actions')).actions,['zoom_in'])
+  await call('bb_action',{id:'zoom_in'})
+  assert.equal(zoom,1)
+  await assert.rejects(call('bb_action',{id:'delete'}))
+  const html=await call('bb_ui_html')
+  assert.equal(html.count,1)
+  assert.equal(fs.readFileSync(html.file,'utf8'),html.html)
+  await call('bb_ui_interact',{selector:'#test',operation:'click'})
+  assert.equal(clicked,1)
+  await assert.rejects(call('bb_ui_interact',{selector:'duplicate',operation:'click'}))
+  await assert.rejects(call('bb_ui_interact',{ref:'missing',operation:'click'}))
+  for(const [name,output,expected] of [['bb_screenshot','image.png',png],['bb_export_gif','test.gif',gif]]){
+    const data=await call(name,{output})
+    assert.equal(content(root,name,{data})[1].data,expected)
+    await assert.rejects(call(name,{output}),/already exists/)
+    await assert.rejects(call(name,{output:'../'+output}))
+  }
+  await assert.rejects(call('bb_export_gif',{fps:2,frames:72}))
+  await assert.rejects(call('bb_ui_interact',{selector:'body',operation:'set'}))
+  console.log('PASS plugin request loop, HTML, interaction, actions, capture transport and limits (mock editor)')
+}finally{
+  plugin.onunload()
+  fs.rmSync(root,{recursive:true,force:true})
+}

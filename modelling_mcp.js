@@ -1,0 +1,167 @@
+/* Blockbench desktop plugin. Load from File once in the Plugins dialog. */
+(() => {
+  const actions = ['select_all','unselect_all','focus_on_selection','toggle_camera_projection',
+    'zoom_in','zoom_out','zoom_reset','timeline_focus','advanced_screenshot','record_model_gif']
+  const refs = new Map()
+  let timer, busy = false
+  const blocked = 'script,style,link,meta,iframe,webview,object,embed,template,noscript,' +
+    'input[type=password],input[type=hidden],input[type=file],textarea,[contenteditable=true],'+
+    '[autocomplete*=password],#plugin_browser,#settings,#login'
+  const visible = el => el.isConnected && el.getClientRects().length &&
+    !el.closest(blocked+', [hidden], [inert]') && getComputedStyle(el).visibility === 'visible'
+  function snapshot(a) {
+    const roots = document.querySelectorAll(a.selector || 'body')
+    if (roots.length !== 1) throw Error('Select exactly one container, found '+roots.length)
+    const root = roots[0]
+    if (!visible(root)) throw Error('Container unavailable')
+    refs.clear()
+    const prefix = crypto.randomUUID().slice(0,8)
+    const doc = document.implementation.createHTMLDocument('Blockbench UI')
+    const meta = doc.createElement('meta')
+    meta.httpEquiv = 'Content-Security-Policy'
+    meta.content = "default-src 'none'; style-src 'unsafe-inline'"
+    doc.head.append(meta)
+    const style = doc.createElement('style')
+    style.textContent = 'body{background:#20232a;color:#ddd;font:14px system-ui} [data-bb]{display:block;margin:4px;padding-left:8px;border-left:1px solid #596477} [data-bb]::before{content:attr(data-bb) " ";color:#8cc9ff;font:11px monospace}'
+    doc.head.append(style)
+    function copy(el) {
+      if (refs.size >= 12000) throw Error('Use a smaller UI container')
+      if (!visible(el)) return
+      const tag = el.localName
+      const clean = doc.createElement(/^(div|span|section|header|footer|nav|main|button|input|label|ul|ol|li|p|i|select|option|aside|h[1-6])$/.test(tag)?tag:'div')
+      const ref = prefix+'-'+refs.size
+      refs.set(ref,{el,label:el.getAttribute('title'),id:el.id})
+      clean.dataset.bb = ref
+      if (tag!==clean.localName) clean.dataset.tag=tag
+      for (const attr of ['id','class','title','role','aria-label','aria-checked','aria-selected','disabled','tool','mode']) {
+        if (el.hasAttribute(attr)) clean.setAttribute(attr,el.getAttribute(attr).slice(0,256))
+      }
+      for (const child of el.childNodes) {
+        if (child.nodeType===3 && child.textContent.trim()) clean.append(child.textContent.trim().slice(0,300))
+        if (child.nodeType===1) {
+          const item=copy(child)
+          if(item) clean.append(item)
+        }
+      }
+      return clean
+    }
+    doc.body.append(copy(root))
+    return {html:'<!doctype html>'+doc.documentElement.outerHTML,count:refs.size}
+  }
+  function interact(a) {
+    let el
+    if (a.ref) {
+      const entry = refs.get(a.ref)
+      if (!entry || entry.el.id!==entry.id || entry.el.getAttribute('title')!==entry.label) throw Error('Refresh UI references')
+      el=entry.el
+    } else {
+      const matches=Array.from(document.querySelectorAll(a.selector)).filter(visible)
+      if (matches.length!==1) throw Error('Expected one visible element, found '+matches.length)
+      el=matches[0]
+    }
+    if (!visible(el) || el.closest('a,dialog,.dialog,.contextMenu,#menu_bar,#title_bar,.disabled,[disabled],[aria-disabled=true],form,[type=submit]') ||
+        !el.closest('#interface,#work_screen,#mode_selector,#outliner,#panel_outliner,#panel_textures,#preview') ||
+        /delete|remove|close|plugin|developer|account|upload|import|export|save|settings|script|console/i.test([el.id,el.className,el.title,el.closest('[tool]')?.getAttribute('tool')].join(' '))) {
+      throw Error('Target unavailable or outside the editor controls')
+    }
+    const rect=el.getBoundingClientRect()
+    const hit=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)
+    if(!hit || !el.contains(hit)) throw Error('Target obscured or off screen')
+    if(a.operation==='click') el.click()
+    else if(a.operation==='focus') el.focus()
+    else if(a.operation==='hover') {
+      for (const type of ['mouseover','mouseenter']) el.dispatchEvent(new MouseEvent(type,{bubbles:type==='mouseover'}))
+    } else if(a.operation==='set' && el.matches('input[type=text],input[type=number],input[type=search],select') && !el.readOnly) {
+      if(typeof a.value!=='string'||a.value.length>256)throw Error('Expected a short string')
+      el.value=a.value
+      for(const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true}))
+    } else throw Error('Unsupported operation or field')
+    return {operation:a.operation,tag:el.localName,id:el.id}
+  }
+  async function capture(name,a) {
+    const gif=name==='bb_export_gif'
+    if (a.target!=='window' && (!Project || !Preview.selected)) throw Error('Open a model first')
+    if (document.querySelector('#gif_recording_frame')||Screencam.processing_gif) throw Error('Capture already active')
+    const width=a.width??(gif?384:768),height=a.height??width
+    const preview=Preview.selected
+    if (gif && a.mode==='animation' && (!Animator.open||!Animation.selected?.length)) throw Error('Select an animation in Animate mode')
+    const previous=gif?{crop:{...Screencam.gif_crop},position:preview.camera.position.clone(),
+      target:preview.controls.target.clone(),speed:preview.controls.autoRotateSpeed,
+      auto:preview.controls.autoRotate,time:Timeline.time,playing:Timeline.playing}:null
+    let timeout, frame
+    try {
+      const data=await new Promise((resolve,reject)=>{
+        timeout=setTimeout(()=>reject(Error('Capture timed out')),14500)
+        if (gif) {
+          Screencam.createGif({silent:true,format:'gif',resolution:[width,height],length_mode:'frames',
+            length:a.frames??24,fps:a.fps??10,turnspeed:a.mode==='animation'?0:(a.speed??12),
+            play:a.mode==='animation',background:a.background},resolve).then(()=>{
+              frame=document.querySelector('#gif_recording_frame')
+              const start=frame?.querySelector('.gif_record_button')
+              if(!start)throw Error('Recorder unavailable')
+              start.click()
+            }).catch(reject)
+        } else if (a.target==='window') Screencam.fullScreen({},resolve)
+        else Screencam.advancedScreenshot(preview,{resolution:[width,height],angle_preset:'view',anti_aliasing:'msaa'},resolve).catch(reject)
+      })
+      return {data}
+    } finally {
+      clearTimeout(timeout)
+      if (previous) {
+        if(frame?.isConnected)frame.querySelector('#gif_recording_controls')?.lastElementChild?.click()
+        Object.assign(Screencam.gif_crop,previous.crop)
+        preview.camera.position.copy(previous.position)
+        preview.controls.target.copy(previous.target)
+        preview.controls.autoRotateSpeed=previous.speed
+        preview.controls.autoRotate=previous.auto
+        if (Animator.open) {
+          Timeline.setTime(previous.time)
+          if(previous.playing)Timeline.start()
+        }
+      }
+    }
+  }
+  async function dispatch(name,a) {
+    if(name==='bb_ui_html') return snapshot(a)
+    if(name==='bb_ui_interact') return interact(a)
+    if(name==='bb_actions')return {version:Blockbench.version,project:Project?.name,mode:Modes.selected?.id,
+      actions:actions.filter(id=>BarItems[id]?.trigger && Condition(BarItems[id].condition))}
+    if(name==='bb_action' && actions.includes(a.id) && BarItems[a.id]?.trigger && Condition(BarItems[a.id].condition)) {
+      BarItems[a.id].trigger()
+      return {triggered:a.id}
+    }
+    if(name==='bb_screenshot'||name==='bb_export_gif')return capture(name,a)
+    throw Error('Action unavailable')
+  }
+  Plugin.register('modelling_mcp',{
+    title:'Modelling MCP', author:'mcbe-dev',version:'1.0.0',variant:'desktop',min_version:'5.2.4',
+    description:'Inspect the editor, operate controls and export active previews using a local MCP bridge.',
+    onload(){
+      const path=require('path')
+      const scope=path.join(SystemInfo.appdata_directory,'ModellingBlockbench','live')
+      const fs=require('fs',{scope,message:'Exchange local editor requests and capture results with Blockbench MCP.'})
+      if(!fs)return
+      fs.mkdirSync(scope,{recursive:true})
+      const file=name=>path.join(scope,name)
+      timer=setInterval(async()=>{
+        if(busy||!document.hasFocus()&&document.visibilityState==='hidden')return
+        const request=fs.readdirSync(scope).find(f=>/^[a-f0-9]{32}\.req$/.test(f))
+        if(!request)return
+        busy=true
+        const id=request.slice(0,32)
+        try{
+          fs.renameSync(file(request),file(id+'.work'))
+          const req=JSON.parse(fs.readFileSync(file(id+'.work'),'utf8'))
+          fs.unlinkSync(file(id+'.work'))
+          if(Date.now()>req.deadline)return
+          let reply
+          try{reply={result:await dispatch(req.name,req.args)}}catch(e){reply={error:String(e)}}
+          if(Date.now()>req.deadline)return
+          fs.writeFileSync(file(id+'.tmp'),JSON.stringify(reply))
+          fs.renameSync(file(id+'.tmp'),file(id+'.res'))
+        }catch(e){console.warn('Modelling MCP',String(e))}finally{busy=false}
+      },160)
+    },
+    onunload(){clearInterval(timer);refs.clear()}
+  })
+})()

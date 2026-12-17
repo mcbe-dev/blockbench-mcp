@@ -1,3 +1,4 @@
+import {registerLive,isLive,runLive,content} from './live.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -30,6 +31,7 @@ tool('bb_list','List workspace root .bbmodel files.')
 tool('bb_open','Open a workspace model in Blockbench, launching if needed.',{file})
 tool('bb_inspect','Read cube positions, texture names, and revision without launching Blockbench.',{file})
 tool('bb_variant','Create a new copy with cube offsets and/or an embedded replacement PNG from RP/textures/entity. Does not overwrite.',{file,output:file,revision:string,texture:string,moves:{type:'array',items:{type:'object',properties:{uuid:string,by:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},required:['uuid','by'],additionalProperties:false}}},['file','output','revision'])
+registerLive(tool)
 function model(f){
   if(typeof f!=='string'||!/^[a-zA-Z0-9_-]+\.bbmodel$/.test(f)) throw Error('Invalid model filename')
   const p=path.join(root,f)
@@ -43,6 +45,7 @@ function windows(close=false){
 export async function action(name,a={},desktop={windows,spawn,exists:fs.existsSync}){
   const t=tools.find(t=>t.name===name)
   if(!t||t.inputSchema.required.some(k=>!Object.hasOwn(a,k))||Object.keys(a).some(k=>!Object.hasOwn(t.inputSchema.properties,k))) throw Error('Invalid tool or arguments')
+  if(isLive(name))return runLive(root,name,a)
   if(name==='bb_list') return fs.readdirSync(root).filter(f=>/^[a-zA-Z0-9_-]+\.bbmodel$/.test(f))
   if(name==='bb_status') return {installed:desktop.exists(exe),windows:Number(desktop.windows()),workspace:root}
   if(name==='bb_close'){
@@ -140,11 +143,11 @@ async function stdio(){
       if(!Object.hasOwn(req,'id'))continue
       id=req.id
       switch(req.method){
-        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.0.0'}}});break
+        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.1.0'}}});break
         case 'ping':reply({result:{}});break
         case 'tools/list':reply({result:{tools}});break
         case 'tools/call':
-          try{reply({result:{content:[{type:'text',text:JSON.stringify(await call(req.params.name,req.params.arguments??{}))}]}})}
+          try{reply({result:{content:content(root,req.params.name,await call(req.params.name,req.params.arguments??{}))}})}
           catch(e){reply({result:{isError:true,content:[{type:'text',text:e.message}]}})}
           break
         default:reply({error:{code:-32601,message:'Unknown method'}})

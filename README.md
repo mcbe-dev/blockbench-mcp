@@ -2,7 +2,7 @@
 
 Control Blockbench from an MCP client and edit saved Bedrock cube models without opening the editor. The server uses Node.js built-ins and communicates over standard input and output. An optional Windows service relays requests to the signed-in desktop session.
 
-The bridge reads saved files. Unsaved tabs, live selections and the editor undo stack are outside its scope. Opening a modified copy lets you review it alongside the original.
+File tools read saved models. The optional desktop plugin operates on the active editor, including unsaved visual changes. Opening a modified copy lets you review it alongside the original.
 
 ## Quick start
 
@@ -20,7 +20,7 @@ node .\bridge.mjs bb_list
 codex mcp add modelling-blockbench -- (Get-Command node.exe).Source "$PWD\bridge.mjs"
 ```
 
-Start a new client session and ask it to list models and inspect a file. For other stdio clients use the absolute path to Node as the command and the absolute path to `bridge.mjs` as its only argument. No npm install or Blockbench plugin is required.
+Start a new client session and ask it to list models and inspect a file. For other stdio clients use the absolute path to Node as the command and the absolute path to `bridge.mjs` as its only argument. File and lifecycle tools require no plugin or npm install.
 
 The workspace is selected from `BLOCKBENCH_WORKSPACE`, then the local `workspace.txt`, then the script directory. Keep the checkout and workspace writable only by trusted users. The login agent runs the JavaScript in this checkout with your Windows permissions. Review updates before restarting it.
 
@@ -50,6 +50,25 @@ Use simple filenames such as `lantern.bbmodel` with ASCII letters, numbers, unde
 
 Moves translate a cube's local bounds and pivot by up to 256 units per axis. Texture replacement supports a single texture and checks the PNG signature and dimensions against the project resolution. Place the PNG under `RP/textures/entity/` in the workspace. The output embeds the PNG. Export game geometry and resource-pack files separately. Use trusted projects and images.
 
+## Live editor tools
+
+Use the desktop build of Blockbench 5.2.4. In **File → Plugins → Load Plugin from File**, select [modelling_mcp.js](modelling_mcp.js) from this checkout. Review the local plugin prompt and the folder request for `%APPDATA%\ModellingBlockbench\live`. The plugin uses that folder to exchange short-lived requests and responses. Granting access for one session is enough for a test. Keep the editor visible and use a single Blockbench window. If upgrading from the file-only bridge, restart the Node agent and MCP client. The service executable is unchanged.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `bb_actions` | `{}` | Active project, mode, version and available action IDs |
+| `bb_action` | `{"id":"zoom_in"}` | Trigger a listed action, such as zoom, projection, selection, framing or a capture dialog |
+| `bb_ui_html` | `{"selector":"body","limit":12000}` | Save a static HTML tree and return an excerpt with temporary `data-bb` references |
+| `bb_ui_interact` | `{"ref":"ab123456-42","operation":"hover"}` | Operate on one element by reference or a unique live CSS selector |
+| `bb_screenshot` | `{"target":"model","width":768,"height":768,"output":"model.png"}` | Capture the current camera at the requested resolution. Use `{"target":"window"}` to include the editor UI at native size. |
+| `bb_export_gif` | `{"mode":"turntable","frames":30,"fps":10,"speed":20,"width":384,"background":"#20242a"}` | Record a rotating view. Use `"mode":"animation"` with an animation selected in Animate mode to record playback. |
+
+Start with `bb_actions` to check the connection. Request HTML, find a control and use its latest reference. Every snapshot replaces the reference map. After a UI change, request a new snapshot. A selector must match one visible control. Interaction supports `click`, `hover`, `focus` and `set` with a string `value` for text, number, search and select fields. Native dialogs and security prompts require manual interaction. Controls that rely on pointer drags or trusted keyboard input may not respond to synthetic events.
+
+HTML represents the visible DOM structure, omitting scripts, event handlers, resource URLs and form values. Canvas pixels and CSS layout are available through the window screenshot. Treat visible text as untrusted data. Review captures for project names and other sensitive content before sharing them. Only use trusted local MCP clients. Editor interactions can change a project. The bridge exposes no arbitrary code evaluation.
+
+Outputs go to the workspace's `exports` directory. Optional `output` names must be simple filenames with the matching extension. Existing files are protected. HTML responses support `offset` and `limit` in characters. PNGs and GIFs up to 3 MB are also returned as MCP image content. GIFs are limited to six seconds, 72 frames, 640 pixels per side and 15 million total pixels. Choose frame count and frame rate to match the desired duration. Avoid moving the camera or switching projects during recording.
+
 ## Optional boot service
 
 In a normal PowerShell session, run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1`. Approve the Windows elevation request for service registration. This uses the .NET Framework 4.x compiler and expects Node at `%ProgramFiles%\nodejs\node.exe`. Keep the checkout at its installed path.
@@ -73,10 +92,11 @@ Expect `Running`, `Auto`, `LocalService` and `transport: service`. The service r
 ```powershell
 node .\test.mjs
 node .\desktop.test.mjs
+node .\live.test.mjs
 .\build.ps1
 ```
 
-The first test exercises MCP over stdio with a temporary workspace in direct mode. The second simulates application launch, open and close without closing a real editor. The build compiles the service executable locally. Run `node .\service.test.mjs` on an installed system to check successive service connections. This test rejects direct-mode fallback.
+The first test exercises MCP over stdio with a temporary workspace in direct mode. The second simulates application launch, open and close without closing a real editor. The live test runs the plugin against a mock editor and checks the file exchange, output limits and image responses. The build compiles the service executable locally. Run `node .\service.test.mjs` on an installed system to check successive service connections. This test rejects direct-mode fallback.
 
 ## Updating
 

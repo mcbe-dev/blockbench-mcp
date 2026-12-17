@@ -32,7 +32,7 @@ const file='sample.bbmodel',output='test_'+randomBytes(10).toString('hex')+'.bbm
 
 try{
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).protocolVersion,'2025-06-18')
-  assert.equal((await rpc('tools/list')).tools.length,7)
+  assert.equal((await rpc('tools/list')).tools.length,13)
   console.log(await call('bb_status'))
   assert.ok((await call('bb_list')).data.includes(file))
   const {revision,cubes}= (await call('bb_inspect',{file})).data
