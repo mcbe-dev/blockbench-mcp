@@ -121,6 +121,82 @@
       }
     }
   }
+  function surface(w,h) {
+    const canvas=document.createElement('canvas')
+    canvas.width=w
+    canvas.height=h
+    canvas.getContext('2d').imageSmoothingEnabled=false
+    return canvas
+  }
+  function texturePreview(a) {
+    const t=Project?.textures?.[a.index??0]
+    if(!t || t.error)throw Error('Texture unavailable')
+    const img=t.canvas?.width?t.canvas:t.img
+    const scale=a.scale??Math.max(1,Math.floor(768/Math.max(img.width,img.height)))
+    const w=img.width*scale,h=img.height*scale
+    if(!w||!h||w>4096||h>4096)throw Error('Use a scale producing at most 4096 pixels per side')
+    const canvas=surface(w,h)
+    canvas.getContext('2d').drawImage(img,0,0,w,h)
+    return {tab:Project.uuid,texture:t.name,data:canvas.toDataURL()}
+  }
+  function exportViews({size=512,padding=10}) {
+    if(!Project || Format.image_editor || Timeline.playing || Screencam.processing_gif ||
+        document.querySelector('#gif_recording_frame'))throw Error('Open a stationary 3D model first')
+    const preview=Screencam.NoAAPreview
+    const bounds=new THREE.Box3()
+    for(const element of Project.elements){
+      const mesh=element.mesh
+      if(!mesh?.geometry || element.visibility===false)continue
+      let visible=true
+      for(let node=mesh;node;node=node.parent)if(!node.visible)visible=false
+      if(!visible)continue
+      mesh.updateWorldMatrix(true,false)
+      mesh.geometry.computeBoundingBox()
+      bounds.union(mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld))
+    }
+    if(bounds.isEmpty())throw Error('No visible geometry')
+    const center=bounds.getCenter(new THREE.Vector3())
+    const span=bounds.getSize(new THREE.Vector3()).length()
+    if(!Number.isFinite(span)||span<=0)throw Error('Invalid model bounds')
+    const edge=Math.min(size,320),row=edge+34
+    const sheet=surface(edge*4,row*2),ctx=sheet.getContext('2d')
+    ctx.fillStyle='#202731'
+    ctx.fillRect(0,0,sheet.width,sheet.height)
+    ctx.font='bold 15px sans-serif'
+    ctx.fillStyle='#e3eaf1'
+    ctx.textAlign='center'
+    const images={}
+    const views={iso:'isometric_right',front:'north',back:'south',left:'east',
+      right:'west',top:'top',bottom:'bottom'}
+    Canvas.withoutGizmos(()=>{
+      preview.setProjectionMode(true)
+      preview.setLockedAngle(null)
+      preview.resize(size,size)
+      const camera=preview.camera
+      let i=0
+      for(const [label,id] of Object.entries(views)){
+        const preset=DefaultCameraPresets.find(p=>p.id===id)
+        const direction=new THREE.Vector3().fromArray(preset.position)
+          .sub(new THREE.Vector3().fromArray(preset.target)).normalize()
+        preview.controls.target.copy(center)
+        camera.position.copy(center).addScaledVector(direction,Math.max(512,span*2))
+        camera.zoom=(camera.right-camera.left)*(1-padding/50)/span
+        camera.updateProjectionMatrix()
+        camera.lookAt(center)
+        preview.render()
+        images[label]=preview.canvas.toDataURL()
+        const x=i%4*edge,y=Math.floor(i/4)*row
+        ctx.drawImage(preview.canvas,x,y,edge,edge)
+        ctx.fillText(label.toUpperCase(),x+edge/2,y+edge+13)
+        i++
+      }
+    })
+    ctx.fillText(Project.name.slice(0,32),edge*3.5,row+edge/2-10,edge-20)
+    ctx.font='13px sans-serif'
+    ctx.fillText(size+' × '+size+' px',edge*3.5,row+edge/2+16)
+    images.sheet=sheet.toDataURL()
+    return {tab:Project.uuid,images}
+  }
   function tabBlocker(tab) {
     if (!tab.save_path) return 'No saved project path'
     if (tab.saved!==true) return 'Unsaved project'
@@ -180,6 +256,8 @@
     }
   }
   async function dispatch(name,a,deadline) {
+    if(name==='bb_export_views')return exportViews(a)
+    if(name==='bb_texture_preview')return texturePreview(a)
     if(name==='bb_tabs') return tabs()
     if(name==='replace_saved_project') return replaceTab(a,deadline)
     if(name==='bb_ui_html') return snapshot(a)
@@ -194,7 +272,7 @@
     throw Error('Action unavailable')
   }
   Plugin.register('modelling_mcp',{
-    title:'Modelling MCP', author:'mcbe-dev',version:'1.1.1',variant:'desktop',min_version:'5.2.4',
+    title:'Modelling MCP', author:'mcbe-dev',version:'1.2.0',variant:'desktop',min_version:'5.2.4',
     description:'Inspect the editor, operate controls and export active previews using a local MCP bridge.',
     onload(){
       const path=require('path')

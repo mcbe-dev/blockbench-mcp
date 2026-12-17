@@ -60,6 +60,32 @@ try{
     await assert.rejects(call(name,{output}),/already exists/)
     await assert.rejects(call(name,{output:'../'+output}))
   }
+  await assert.rejects(call('bb_export_views',{bundle:'../escape'}))
+  await assert.rejects(call('bb_export_views',{size:2048}))
+  await assert.rejects(call('bb_texture_preview',{scale:0}))
+  const ctx={drawImage(){},fillRect(){},fillText(){}}
+  const canvas={getContext:()=>ctx,toDataURL:()=>'data:image/png;base64,'+png}
+  api.document.createElement=()=>canvas
+  api.Project.textures=[{name:'test.png',canvas:{width:16,height:16}}]
+  const preview=await call('bb_texture_preview',{scale:8})
+  assert.equal(canvas.width,128)
+  assert.equal(ctx.imageSmoothingEnabled,false)
+  assert.equal(content(root,'bb_texture_preview',{data:preview})[1].data,png)
+  await assert.rejects(call('bb_texture_preview',{index:1}))
+  start=undefined
+  api.Format={}
+  api.Canvas={withoutGizmos:cb=>cb()}
+  api.Project.elements=[]
+  api.THREE={Box3:class{isEmpty(){return false}getCenter(){return {}}getSize(){return {length:()=>16}}},
+    Vector3:class{fromArray(){return this}sub(){return this}normalize(){return this}}}
+  api.DefaultCameraPresets=['isometric_right','north','south','east','west','top','bottom'].map(id=>({id}))
+  api.Screencam.NoAAPreview={setProjectionMode(){},setLockedAngle(){},resize(){},render(){},canvas,
+    controls:{target:point},camera:{position:{copy:()=>({addScaledVector(){}})},updateProjectionMatrix(){},lookAt(){}}}
+  const views=await call('bb_export_views',{bundle:'views'})
+  assert.equal(views.views.length,7)
+  assert.ok(views.views.every(f=>fs.existsSync(f)))
+  assert.equal(content(root,'bb_export_views',{data:views})[1].data,png)
+  await assert.rejects(call('bb_export_views',{bundle:'views'}),/already exists/)
   await assert.rejects(call('bb_export_gif',{fps:2,frames:72}))
   await assert.rejects(call('bb_ui_interact',{selector:'body',operation:'set'}))
   console.log('PASS plugin request loop, HTML, interaction, actions, capture transport and limits (mock editor)')

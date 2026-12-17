@@ -1,3 +1,4 @@
+import {validateModel} from './validate.mjs'
 import {listModels,resolveFile} from './workspace.mjs'
 import {registerLive,isLive,runLive,content} from './live.mjs'
 import fs from 'node:fs'
@@ -31,6 +32,7 @@ tool('bb_close','Request normal Blockbench window close. Never force quit. Only 
 tool('bb_list','List workspace-relative model paths recursively.',{recursive:{type:'boolean',default:true}},[])
 tool('bb_replace_tab','Replace the active saved tab after checking its ID and the target file revision. Requires explicit confirmation.',{tab:string,file,revision:string,confirm:{type:'boolean',const:true}})
 tool('bb_open','Open a workspace model in Blockbench, launching if needed.',{file})
+tool('bb_validate','Check a saved model for cube, UV, ID and texture issues without opening the editor.',{file})
 tool('bb_inspect','Read cube positions, texture names, and revision without launching Blockbench.',{file})
 tool('bb_variant','Create a new copy with cube offsets and/or an embedded replacement PNG from RP/textures/entity. Does not overwrite.',{file,output:file,revision:string,texture:string,moves:{type:'array',items:{type:'object',properties:{uuid:string,by:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},required:['uuid','by'],additionalProperties:false}}},['file','output','revision'])
 registerLive(tool)
@@ -98,6 +100,7 @@ export async function action(name,a={},desktop={windows,spawn,exists:fs.existsSy
     return {requested:true,file:a.file}
   }
   const buf=fs.readFileSync(model(a.file))
+  if(name==='bb_validate')return validateModel(buf,a.file)
   const revision=createHash('sha256').update(buf).digest('hex')
   const project=JSON.parse(buf)
   if(name==='bb_inspect')return {revision,resolution:project.resolution,textures:project.textures.map(t=>t.name),cubes:project.elements.map(({uuid,name,from,to})=>({uuid,name,from,to}))}
@@ -178,7 +181,7 @@ async function stdio(){
       if(!Object.hasOwn(req,'id'))continue
       id=req.id
       switch(req.method){
-        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.2.0'}}});break
+        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.3.0'}}});break
         case 'ping':reply({result:{}});break
         case 'tools/list':reply({result:{tools}});break
         case 'tools/call':

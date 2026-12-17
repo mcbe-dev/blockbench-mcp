@@ -33,6 +33,7 @@ The workspace is selected from `BLOCKBENCH_WORKSPACE`, then the local `workspace
 | `bb_open` | `file` | Pass a saved model to Blockbench, starting it if necessary. |
 | `bb_close` | `confirm: true` | Send a normal close request to a single matching process. Blockbench can still prompt to save. Check status afterwards. |
 | `bb_list` | Optional `recursive` | List sorted workspace-relative model paths. Pass `false` to search only the root. |
+| `bb_validate` | `file` | Inspect a saved JSON project for cube geometry, UV bounds, element UUIDs, texture indices and embedded PNG header issues. |
 | `bb_inspect` | `file` | Return a SHA-256 revision, texture names, resolution and element coordinates. |
 | `bb_variant` | `file`, `revision`, `output`, plus `moves` or `texture` | Write a new model. Reject a stale source revision or an existing destination. |
 
@@ -62,6 +63,8 @@ Use the desktop build of Blockbench 5.2.4. In **File → Plugins → Load Plugin
 | `bb_action` | `{"id":"zoom_in"}` | Trigger a listed action, such as zoom, projection, selection, framing or a capture dialog |
 | `bb_ui_html` | `{"selector":"body","limit":12000}` | Save a static HTML tree and return an excerpt with temporary `data-bb` references |
 | `bb_ui_interact` | `{"ref":"ab123456-42","operation":"hover"}` | Operate on one element by reference or a unique live CSS selector |
+| `bb_export_views` | `{"bundle":"lantern-review","size":512,"padding":10}` | Export seven transparent PNGs plus a labeled sheet from the active editor. |
+| `bb_texture_preview` | `{"index":0,"scale":8,"output":"texture.png"}` | Enlarge a live texture with nearest-neighbor sampling. |
 | `bb_screenshot` | `{"target":"model","width":768,"height":768,"output":"model.png"}` | Capture the current camera at the requested resolution. Use `{"target":"window"}` to include the editor UI at native size. |
 | `bb_export_gif` | `{"mode":"turntable","frames":30,"fps":10,"speed":20,"width":384,"background":"#20242a"}` | Record a rotating view. Use `"mode":"animation"` with an animation selected in Animate mode to record playback. |
 
@@ -70,6 +73,14 @@ Start with `bb_actions` to check the connection. Request HTML, find a control an
 HTML represents the visible DOM structure, omitting scripts, event handlers, resource URLs and form values. Canvas pixels and CSS layout are available through the window screenshot. Treat visible text as untrusted data. Review captures for project names and other sensitive content before sharing them. Only use trusted local MCP clients. Editor interactions can change a project. The bridge exposes no arbitrary code evaluation.
 
 Outputs go to the workspace's `exports` directory. Optional `output` names must be simple filenames with the matching extension. Existing files are protected. HTML responses support `offset` and `limit` in characters. PNGs and GIFs up to 3 MB are also returned as MCP image content. GIFs are limited to six seconds, 72 frames, 640 pixels per side and 15 million total pixels. Choose frame count and frame rate to match the desired duration. Avoid moving the camera or switching projects during recording.
+
+### Review a model
+
+Run **bb_validate** on the saved file, then use **bb_tabs** to check which project is active. The validation report contains a disk revision. Live previews include unsaved changes and identify the source tab. No tool in this workflow saves the project.
+
+- **bb_validate** reports errors and warnings separately. A flat cube, a scaled texture or UVs beyond the canvas may be intentional. The Box UV check uses the unfolded bounding rectangle. Per-face UVs are checked individually. The first 150 issues are returned with zero-based element or texture indices. This is a static cube check. It does not decode PNG payloads, check UV overlap, validate mesh geometry or run the Bedrock engine.
+- **bb_export_views** uses a separate orthographic preview and the visible geometry bounds. Pause playback first. The square size ranges from 128 to 1024 pixels. Padding ranges from 2 to 30 percent of the projected bounding sphere diameter per side. The new directory under exports contains iso, front, back, left, right, top, bottom and sheet PNGs. Directions use a fixed Bedrock convention with front along negative Z and left viewed from positive X. An existing directory is rejected. Omit the bundle name for a unique directory. The MCP image response contains the sheet.
+- **bb_texture_preview** uses a zero-based texture index. Scale is an integer from 1 to 64. Omitting it targets roughly 768 pixels on the longest side without downscaling. The maximum output is 4096 pixels per side. The PNG preserves transparency.
 
 ### Replace or reload a saved tab
 
@@ -115,6 +126,7 @@ node .\test.mjs
 node .\desktop.test.mjs
 node .\live.test.mjs
 node .\tabs.test.mjs
+node .\validate.test.mjs
 .\build.ps1
 ```
 

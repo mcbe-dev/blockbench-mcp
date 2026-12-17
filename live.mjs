@@ -9,6 +9,9 @@ const int=(minimum,maximum)=>({type:'integer',minimum,maximum})
 const filename=ext=>({...str(90),pattern:'^[a-zA-Z0-9_-]+[.]'+ext+'$'})
 const size=max=>({width:int(64,max),height:int(64,max)})
 const live={
+  bb_export_views:['Export seven auto-framed model views and a contact sheet from the active tab. The optional bundle is a new directory under exports.',
+    {bundle:{...str(72),pattern:'^[a-zA-Z0-9_-]+$'},size:int(128,1024),padding:int(2,30)}],
+  bb_texture_preview:['Enlarge one active project texture without smoothing. Index starts at zero.',{index:int(0,1023),scale:int(1,64),output:filename('png')}],
   bb_tabs:['List live project IDs, workspace paths and unsaved or locked state.',{}],
   bb_actions:['List available editor actions, project and mode.',{}],
   bb_action:['Trigger one available action from bb_actions.',{id:str(64)},['id']],
@@ -45,6 +48,7 @@ function validate(name,args){
       throw Error('Limit the GIF to 6 seconds and 15 million total pixels')
   }
   if(args.target==='window'&&(args.width||args.height))throw Error('Window capture uses native resolution')
+  if(args.bundle&&/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(args.bundle))throw Error('Reserved bundle name')
   if(args.output&&/^(con|prn|aux|nul|com[0-9]|lpt[0-9])[.]/i.test(args.output))throw Error('Reserved output name')
 }
 function folder(dir){
@@ -57,10 +61,12 @@ export async function runLive(root,name,args){
   const inbox=folder(path.join(process.env.APPDATA,'ModellingBlockbench','live'))
   const id=randomBytes(16).toString('hex')
   const base=path.join(inbox,id)
-  const ext={bb_screenshot:'png',bb_export_gif:'gif',bb_ui_html:'html'}[name]
+  const ext={bb_texture_preview:'png',bb_screenshot:'png',bb_export_gif:'gif',bb_ui_html:'html'}[name]
   const file=ext&&path.join(folder(path.join(root,'exports')),args.output||name+'-'+id.slice(0,12)+'.'+ext)
   if(file&&fs.existsSync(file))throw Error('Output already exists')
-  const deadline=Date.now()+(ext==='gif'?17000:6500)
+  const bundle=name==='bb_export_views'&&path.join(folder(path.join(root,'exports')),args.bundle||'views-'+id.slice(0,12))
+  if(bundle&&fs.existsSync(bundle))throw Error('Bundle already exists')
+  const deadline=Date.now()+((bundle||ext==='gif')?17000:6500)
   const mailbox=path.join(inbox,'inbox.json')
   const lock=path.join(inbox,'writer.lock')
   if(!fs.existsSync(mailbox))throw Error('Install or reload the Modelling MCP plugin in Blockbench')
@@ -74,6 +80,31 @@ export async function runLive(root,name,args){
     }
     const {result,error}=JSON.parse(fs.readFileSync(base+'.res','utf8'))
     if(error)throw Error(String(error))
+    if(bundle){
+      const names=['front','back','left','right','top','bottom','iso','sheet']
+      const images=names.map(key=>{
+        const url=result.images?.[key]
+        if(!url?.startsWith('data:image/png;base64,'))throw Error('Missing view: '+key)
+        const bytes=Buffer.from(url.split(',')[1],'base64')
+        if(bytes.toString('hex',0,8)!=='89504e470d0a1a0a')throw Error('Invalid PNG: '+key)
+        return [path.join(bundle,key+'.png'),bytes]
+      })
+      const written=[]
+      fs.mkdirSync(bundle)
+      try{
+        for(const [dest,bytes] of images){
+          fs.writeFileSync(dest,bytes,{flag:'wx'})
+          written.push(dest)
+        }
+      }catch(e){
+        for(const dest of written)fs.rmSync(dest,{force:true})
+        fs.rmdirSync(bundle)
+        throw e
+      }
+      const [sheet,bytes]=images.at(-1)
+      return {source:'editor',tab:result.tab,bundle,views:images.slice(0,-1).map(([dest])=>dest),
+        file:sheet,bytes:bytes.length,mimeType:'image/png'}
+    }
     if(!ext)return result
     if(ext==='html'){
       const {html,count}=result
@@ -86,7 +117,7 @@ export async function runLive(root,name,args){
     const bytes=Buffer.from(result.data.split(',')[1],'base64')
     if(ext==='png'?bytes.toString('hex',0,8)!=='89504e470d0a1a0a':!/^GIF8[79]a/.test(bytes.toString('ascii',0,6)))throw Error('Invalid media signature')
     fs.writeFileSync(file,bytes,{flag:'wx'})
-    return {file,bytes:bytes.length,mimeType:'image/'+ext}
+    return {file,bytes:bytes.length,mimeType:'image/'+ext,...(name==='bb_texture_preview'?{source:'editor',tab:result.tab,texture:result.texture}:{})}
   }finally{
     fs.rmSync(base+'.res',{force:true})
     if(fs.readFileSync(lock,'utf8')===id)fs.unlinkSync(lock)
@@ -96,9 +127,9 @@ export async function runLive(root,name,args){
 export function content(root,name,reply){
   const parts=[{type:'text',text:JSON.stringify(reply)}]
   const {file,bytes,mimeType}=reply.data??{}
-  const ext=name==='bb_screenshot'?'png':name==='bb_export_gif'?'gif':null
+  const ext=['bb_export_views','bb_texture_preview','bb_screenshot'].includes(name)?'png':name==='bb_export_gif'?'gif':null
   if(ext && mimeType==='image/'+ext && bytes<=3000000 &&
-    path.dirname(file)===path.join(root,'exports') && fs.realpathSync(file)===file &&
+    (name==='bb_export_views'?path.dirname(path.dirname(file))===path.join(root,'exports')&&path.basename(file)==='sheet.png':path.dirname(file)===path.join(root,'exports')) && fs.realpathSync(file)===file &&
     path.extname(file)==='.'+ext && fs.statSync(file).size===bytes){
     parts.push({type:'image',mimeType,data:fs.readFileSync(file).toString('base64')})
   }

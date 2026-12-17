@@ -32,7 +32,7 @@ const file='sample.bbmodel',output='test_'+randomBytes(10).toString('hex')+'.bbm
 
 try{
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).protocolVersion,'2025-06-18')
-  assert.equal((await rpc('tools/list')).tools.length,15)
+  assert.equal((await rpc('tools/list')).tools.length,18)
   console.log(await call('bb_status'))
   assert.ok((await call('bb_list')).data.includes(file))
   const nested='pack one/models/sample.bbmodel'
@@ -48,6 +48,10 @@ try{
     await call('bb_inspect',{file:bad},true)
   }
   const {revision,cubes}= (await call('bb_inspect',{file})).data
+  const validation=(await call('bb_validate',{file:nested})).data
+  assert.equal(validation.revision,revision)
+  assert.equal(validation.cubes,1)
+  assert.ok(validation.issues.some(issue=>issue.code==='project'))
   const args={file,output,revision,texture:'sample.png',moves:[{uuid:cubes[0].uuid,by:[1,0,0]}]}
   await call('bb_inspect',{file:'../sample.bbmodel'},true)
   await call('bb_close',{confirm:false},true)
