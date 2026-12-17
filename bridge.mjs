@@ -181,7 +181,7 @@ async function stdio(){
       if(!Object.hasOwn(req,'id'))continue
       id=req.id
       switch(req.method){
-        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.3.0'}}});break
+        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.4.0'}}});break
         case 'ping':reply({result:{}});break
         case 'tools/list':reply({result:{tools}});break
         case 'tools/call':

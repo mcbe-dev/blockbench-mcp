@@ -88,6 +88,32 @@ try{
   await assert.rejects(call('bb_export_views',{bundle:'views'}),/already exists/)
   await assert.rejects(call('bb_export_gif',{fps:2,frames:72}))
   await assert.rejects(call('bb_ui_interact',{selector:'body',operation:'set'}))
+  api.Format.id='bedrock'
+  api.Group={all:[]}
+  const box={box_uv:true,from:[0,0,0],to:[2,2,2],uv_offset:[0,0]}
+  api.Cube={all:[{...box,uuid:'one'},{...box,uuid:'two'},{...box,uuid:'three',uv_offset:[12,0]}]}
+  Object.assign(api.Project,{uuid:'fixture',undo:{history:[],index:0},animations:[],texture_width:16,texture_height:16})
+  const uv=await call('bb_uv')
+  assert.equal(uv.count,1)
+  assert.deepEqual(uv.outside,['three'])
+  const {tab,revision}=await call('bb_scene')
+  const batch={tab,revision,operations:[{type:'pack_uv'}]}
+  await assert.rejects(call('bb_edit',{...batch,tab:'other'}),/Stale edit/)
+  await assert.rejects(call('bb_history',{tab,revision,direction:'undo'}),/adjacent MCP/)
+  api.Cube.all[0].uv_offset=[1,0]
+  await assert.rejects(call('bb_edit',batch),/Stale edit/)
+  for(const op of [{type:'cube',move:[0]},{type:'keyframe',remove:'false'},{type:'pixels',points:[[0,null,'red']]},{type:'delete_cube',name:'all'}]){
+    await assert.rejects(call('bb_edit',{...batch,operations:[op]}),/Invalid/)
+  }
+  api.Codecs={bedrock:{compile:()=>({'minecraft:geometry':[{}]})}}
+  api.Project.textures[0].getDataURL=()=>canvas.toDataURL()
+  const exported=await call('bb_export_bedrock',{bundle:'native'})
+  assert.equal(exported.files.length,3)
+  assert.ok(exported.files.every(f=>fs.existsSync(f)))
+  await assert.rejects(call('bb_export_bedrock',{bundle:'native'}),/already exists/)
+  await assert.rejects(call('bb_compare',{before:'../image.png',after:'image.png'}))
+  await assert.rejects(call('bb_attach_preview',{scale:0}))
+  console.log('PASS scene revisions, history guards, UV diagnostics, native export and edit inputs')
   console.log('PASS plugin request loop, HTML, interaction, actions, capture transport and limits (mock editor)')
 }finally{
   plugin.onunload()

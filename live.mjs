@@ -1,3 +1,4 @@
+import {resolveFile} from './workspace.mjs'
 import path from 'node:path'
 import fs from 'node:fs'
 import {randomBytes} from 'node:crypto'
@@ -8,7 +9,24 @@ const choice=(...values)=>({type:'string',enum:values})
 const int=(minimum,maximum)=>({type:'integer',minimum,maximum})
 const filename=ext=>({...str(90),pattern:'^[a-zA-Z0-9_-]+[.]'+ext+'$'})
 const size=max=>({width:int(64,max),height:int(64,max)})
+const vector={type:'array',items:{type:'number'},minItems:3,maxItems:3}
 const live={
+  bb_scene:['Read the active Bedrock tab, live node UUIDs, transforms, keyframes, history and edit revision.',{}],
+  bb_edit:['Apply one undoable Bedrock edit. Use tab and revision from bb_scene. Operations: cube, bone, delete_cube, pixels, recolor, pack_uv, keyframe. IDs may reference an earlier creation alias.',{
+    tab:str(),revision:str(),operations:{type:'array',minItems:1,maxItems:100,items:{type:'object',additionalProperties:false,required:['type'],properties:{
+      type:choice('cube','bone','delete_cube','pixels','recolor','pack_uv','keyframe'),id:str(),as:str(),name:str(),parent:str(),
+      origin:vector,rotation:vector,move:vector,from:{anyOf:[vector,str()]},to:{anyOf:[vector,str()]},
+      uv:{type:'array',items:{type:'number'},minItems:2,maxItems:2},gap:int(0,16),index:int(0,1023),
+      points:{type:'array',maxItems:8192,items:{type:'array',minItems:3,maxItems:3},description:'[x,y,#RRGGBBAA] tuples'},
+      animation:str(),bone:str(),channel:choice('position','rotation','scale'),time:{type:'number'},value:vector,loop:{type:'boolean'},remove:{type:'boolean'}
+    }}}},['tab','revision','operations']],
+  bb_history:['Undo or redo one adjacent MCP batch on the active tab. Requires fresh bb_scene state.',{tab:str(),revision:str(),direction:choice('undo','redo')},['tab','revision','direction']],
+  bb_palette:['Count RGBA colors in a flat editor texture. Use bb_edit recolor for exact palette swaps.',{index:int(0,1023)}],
+  bb_uv:['Report overlapping Box UV face strips and out-of-bounds cubes in the active single-texture model.',{}],
+  bb_export_bedrock:['Write Bedrock geometry, animations and texture PNGs to a new exports directory.',{bundle:{...str(72),pattern:'^[a-zA-Z0-9_-]+$'}}],
+  bb_attach_preview:['Render an approximate two-camera hand fit with a 32-unit mannequin. Grip is the local hand anchor, rotation is XYZ degrees.',{grip:vector,rotation:vector,offset:vector,scale:{type:'number',minimum:0.01,maximum:8},output:filename('png')}],
+  bb_compare:['Compare two equal-sized PNGs under exports. Use paths such as before/iso.png. Returns before, after and a pixel change mask.',{before:str(),after:str(),output:filename('png')},['before','after']],
+
   bb_export_views:['Export seven auto-framed model views and a contact sheet from the active tab. The optional bundle is a new directory under exports.',
     {bundle:{...str(72),pattern:'^[a-zA-Z0-9_-]+$'},size:int(128,1024),padding:int(2,30)}],
   bb_texture_preview:['Enlarge one active project texture without smoothing. Index starts at zero.',{index:int(0,1023),scale:int(1,64),output:filename('png')}],
@@ -29,16 +47,39 @@ export function registerLive(tool){
     tool(name,description,properties,required)
 }
 export const isLive=name=>Object.hasOwn(live,name)
+const fields={
+  cube:'id as name parent origin rotation move from to uv',
+  bone:'id as name parent origin rotation move',
+  delete_cube:'id', pixels:'index points', recolor:'index from to',
+  pack_uv:'gap', keyframe:'animation bone channel time value loop remove'
+}
+function valid(p,v){
+  if(p.anyOf)return p.anyOf.some(q=>valid(q,v))
+  if(p.type==='array')return Array.isArray(v)&&!(v.length<p.minItems||v.length>p.maxItems)&&(!p.items||v.every(x=>valid(p.items,x)))
+  if(p.type==='number'||p.type==='integer')return Number.isFinite(v)&&(p.type==='number'||Number.isInteger(v))&&!(v<p.minimum||v>p.maximum)
+  if(p.type==='boolean')return typeof v==='boolean'
+  return typeof v==='string'&&!(v.length<p.minLength||v.length>p.maxLength)&&(!p.enum||p.enum.includes(v))&&(!p.pattern||new RegExp(p.pattern).test(v))
+}
 function validate(name,args){
   const [,props,required=[]]=live[name]
   if(!args||required.some(k=>!Object.hasOwn(args,k)))throw Error('Missing arguments')
   for(const [k,v] of Object.entries(args)){
     const p=props[k]
-    if(!Object.hasOwn(props,k)|| (p.type==='integer'
-      ? !Number.isInteger(v)||v<p.minimum||v>p.maximum
-      : typeof v!=='string'||v.length<p.minLength||v.length>p.maxLength||
-        (p.enum&&!p.enum.includes(v))||(p.pattern&&!new RegExp(p.pattern).test(v))))
-      throw Error('Invalid '+k)
+    if(!Object.hasOwn(props,k))throw Error('Unknown '+k)
+    if(k!=='operations'){
+      if(!valid(p,v))throw Error('Invalid '+k)
+      continue
+    }
+    if(!Array.isArray(v)||v.length<p.minItems||v.length>p.maxItems)throw Error('Invalid operations')
+    for(const op of v){
+      if(!op||!p.items.properties.type.enum.includes(op.type))throw Error('Invalid operation')
+      const allowed=fields[op.type].split(' ')
+      for(const [key,value] of Object.entries(op)){
+        if(key!=='type'&&(!allowed.includes(key)||!valid(p.items.properties[key],value)))throw Error('Invalid operation field '+key)
+      }
+      if(op.id&&op.as)throw Error('Use aliases only on creation')
+      if(op.points?.some(([x,y,c])=>!Number.isInteger(x)||!Number.isInteger(y)||typeof c!=='string'))throw Error('Invalid pixel')
+    }
   }
   if(name==='bb_ui_interact' && (Boolean(args.selector)===Boolean(args.ref) ||
       (args.operation==='set')!==Object.hasOwn(args,'value')))throw Error('Use one target and supply value only for set')
@@ -61,11 +102,20 @@ export async function runLive(root,name,args){
   const inbox=folder(path.join(process.env.APPDATA,'ModellingBlockbench','live'))
   const id=randomBytes(16).toString('hex')
   const base=path.join(inbox,id)
-  const ext={bb_texture_preview:'png',bb_screenshot:'png',bb_export_gif:'gif',bb_ui_html:'html'}[name]
+  const ext={bb_compare:'png',bb_attach_preview:'png',bb_texture_preview:'png',bb_screenshot:'png',bb_export_gif:'gif',bb_ui_html:'html'}[name]
   const file=ext&&path.join(folder(path.join(root,'exports')),args.output||name+'-'+id.slice(0,12)+'.'+ext)
   if(file&&fs.existsSync(file))throw Error('Output already exists')
-  const bundle=name==='bb_export_views'&&path.join(folder(path.join(root,'exports')),args.bundle||'views-'+id.slice(0,12))
+  const bundle=['bb_export_views','bb_export_bedrock'].includes(name)&&path.join(folder(path.join(root,'exports')),args.bundle||'views-'+id.slice(0,12))
   if(bundle&&fs.existsSync(bundle))throw Error('Bundle already exists')
+  if(name==='bb_compare'){
+    args={images:[args.before,args.after].map(relative=>{
+      const f=resolveFile(root,'exports/'+relative,'.png')
+      if(fs.statSync(f).size>8000000)throw Error('PNG too large')
+      const data=fs.readFileSync(f)
+      if(data.length<24||data.toString('hex',0,8)!=='89504e470d0a1a0a'||data.readUInt32BE(16)*data.readUInt32BE(20)>1048576)throw Error('Expected a PNG up to one megapixel')
+      return 'data:image/png;base64,'+data.toString('base64')
+    })}
+  }
   const deadline=Date.now()+((bundle||ext==='gif')?17000:6500)
   const mailbox=path.join(inbox,'inbox.json')
   const lock=path.join(inbox,'writer.lock')
@@ -81,14 +131,20 @@ export async function runLive(root,name,args){
     const {result,error}=JSON.parse(fs.readFileSync(base+'.res','utf8'))
     if(error)throw Error(String(error))
     if(bundle){
-      const names=['front','back','left','right','top','bottom','iso','sheet']
-      const images=names.map(key=>{
-        const url=result.images?.[key]
+      const bedrock=name==='bb_export_bedrock'
+      const names=bedrock?result.textures.map((_,i)=>'texture_'+i):['front','back','left','right','top','bottom','iso','sheet']
+      const images=names.map((key,i)=>{
+        const url=bedrock?result.textures[i]:result.images?.[key]
         if(!url?.startsWith('data:image/png;base64,'))throw Error('Missing view: '+key)
         const bytes=Buffer.from(url.split(',')[1],'base64')
         if(bytes.toString('hex',0,8)!=='89504e470d0a1a0a')throw Error('Invalid PNG: '+key)
         return [path.join(bundle,key+'.png'),bytes]
       })
+      if(bedrock){
+        if(!result.geometry?.['minecraft:geometry']?.length||!result.animation?.animations)throw Error('Incomplete Bedrock export')
+        for(const [key,data] of [['model.geo.json',result.geometry],['model.animation.json',result.animation]])
+          images.push([path.join(bundle,key),Buffer.from(JSON.stringify(data,null,2)+'\n')])
+      }
       const written=[]
       fs.mkdirSync(bundle)
       try{
@@ -101,6 +157,7 @@ export async function runLive(root,name,args){
         fs.rmdirSync(bundle)
         throw e
       }
+      if(bedrock)return {source:'editor',tab:result.tab,bundle,files:images.map(([f])=>f)}
       const [sheet,bytes]=images.at(-1)
       return {source:'editor',tab:result.tab,bundle,views:images.slice(0,-1).map(([dest])=>dest),
         file:sheet,bytes:bytes.length,mimeType:'image/png'}
@@ -117,7 +174,7 @@ export async function runLive(root,name,args){
     const bytes=Buffer.from(result.data.split(',')[1],'base64')
     if(ext==='png'?bytes.toString('hex',0,8)!=='89504e470d0a1a0a':!/^GIF8[79]a/.test(bytes.toString('ascii',0,6)))throw Error('Invalid media signature')
     fs.writeFileSync(file,bytes,{flag:'wx'})
-    return {file,bytes:bytes.length,mimeType:'image/'+ext,...(name==='bb_texture_preview'?{source:'editor',tab:result.tab,texture:result.texture}:{})}
+    return {file,bytes:bytes.length,mimeType:'image/'+ext,...(name==='bb_compare'?{changed:result.changed,total:result.total}:name==='bb_attach_preview'?{tab:result.tab,approximate:true}:name==='bb_texture_preview'?{source:'editor',tab:result.tab,texture:result.texture}:{})}
   }finally{
     fs.rmSync(base+'.res',{force:true})
     if(fs.readFileSync(lock,'utf8')===id)fs.unlinkSync(lock)
@@ -127,7 +184,7 @@ export async function runLive(root,name,args){
 export function content(root,name,reply){
   const parts=[{type:'text',text:JSON.stringify(reply)}]
   const {file,bytes,mimeType}=reply.data??{}
-  const ext=['bb_export_views','bb_texture_preview','bb_screenshot'].includes(name)?'png':name==='bb_export_gif'?'gif':null
+  const ext=['bb_attach_preview','bb_compare','bb_export_views','bb_texture_preview','bb_screenshot'].includes(name)?'png':name==='bb_export_gif'?'gif':null
   if(ext && mimeType==='image/'+ext && bytes<=3000000 &&
     (name==='bb_export_views'?path.dirname(path.dirname(file))===path.join(root,'exports')&&path.basename(file)==='sheet.png':path.dirname(file)===path.join(root,'exports')) && fs.realpathSync(file)===file &&
     path.extname(file)==='.'+ext && fs.statSync(file).size===bytes){

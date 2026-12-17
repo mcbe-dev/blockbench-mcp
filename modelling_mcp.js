@@ -255,7 +255,360 @@
       throw error
     }
   }
+  const mcpEdits=new WeakSet()
+  const digest=value=>require('crypto').createHash('sha256').update(value).digest('hex')
+  function ensure(condition,message){
+    if(!condition)throw Error(message)
+  }
+  function vec(value,length=3){
+    ensure(Array.isArray(value)&&value.length===length&&value.every(n=>Number.isFinite(n)&&Math.abs(n)<=4096),'Invalid vector')
+    return value.slice()
+  }
+  function byId(items,id){
+    const item=items.find(v=>v.uuid===id)
+    ensure(item,'Unknown ID: '+id)
+    return item
+  }
+  function sceneState(){
+    ensure(Project && Format.id==='bedrock','Open a Bedrock model')
+    const undo=Project.undo
+    const entry=i=>mcpEdits.has(undo.history[i])?undo.history[i].action:null
+    const describe=e=>({id:e.uuid,name:e.name,parent:e.parent?.uuid||'root',origin:e.origin,rotation:e.rotation})
+    const state={tab:Project.uuid,format:Format.id,mode:Modes.selected?.id,
+      resolution:[Project.texture_width,Project.texture_height],
+      cubes:Cube.all.map(c=>({...describe(c),from:c.from,to:c.to,uv:c.uv_offset,box:c.box_uv})),
+      bones:Group.all.map(describe),
+      textures:Project.textures.map(t=>({id:t.uuid,name:t.name,width:t.width,height:t.height,hash:digest(t.source||'')})),
+      animations:Project.animations.map(a=>({id:a.uuid,name:a.name,length:a.length,loop:a.loop,
+        keys:Object.values(a.animators).flatMap(b=>b.keyframes.map(k=>({bone:b.uuid,channel:k.channel,time:k.time,
+          interpolation:k.interpolation,value:k.data_points.map(p=>[p.x,p.y,p.z])}))) })),
+      index:undo.index,undo:entry(undo.index-1),redo:entry(undo.index)}
+    state.revision=digest(JSON.stringify([state,undo.history[undo.index-1]?.time]))
+    return state
+  }
+  function checkEdit(a){
+    const state=sceneState()
+    ensure(state.tab===a.tab && state.revision===a.revision,'Stale edit. Refresh bb_scene')
+    ensure(!Project.locked&&!Project.EditSession&&!Project.undo.current_save&&!Timeline.playing&&
+      !document.querySelector('#gif_recording_frame')&&!Screencam.processing_gif,'Editor busy or locked')
+  }
+  function history(a){
+    checkEdit(a)
+    const undo=Project.undo
+    const i=a.direction==='undo'?undo.index-1:undo.index
+    ensure(['undo','redo'].includes(a.direction)&&mcpEdits.has(undo.history[i]),'Only adjacent MCP edits can be replayed')
+    undo[a.direction]()
+    Canvas.updateAll()
+    return sceneState()
+  }
+  function pixelColor(color){
+    ensure(typeof color==='string'&&/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color),'Expected #RRGGBB or #RRGGBBAA')
+    return color.length===7?color.toLowerCase()+'ff':color.toLowerCase()
+  }
+  function textureData(index){
+    const tex=Project.textures[index??0]
+    ensure(tex&&!tex.error&&!tex.layers_enabled&&!tex.sync_to_project,'Expected a loaded flat texture without project sync')
+    const ctx=tex.canvas.getContext('2d')
+    ensure(tex.canvas.width*tex.canvas.height<=4194304,'Texture exceeds four million pixels')
+    return {tex,ctx,pixels:ctx.getImageData(0,0,tex.canvas.width,tex.canvas.height)}
+  }
+  const rgba=(d,i)=>d[i]*16777216+d[i+1]*65536+d[i+2]*256+d[i+3]
+  function palette(a){
+    const {pixels,tex}=textureData(a.index)
+    const counts=new Map()
+    for(let i=0;i<pixels.data.length;i+=4){
+      const c=rgba(pixels.data,i)
+      counts.set(c,(counts.get(c)||0)+1)
+      ensure(counts.size<=65536,'Too many unique colors')
+    }
+    return {tab:Project.uuid,texture:tex.name,total:counts.size,colors:[...counts].sort((a,b)=>b[1]-a[1]).slice(0,256)
+      .map(([color,count])=>({color:'#'+color.toString(16).padStart(8,'0'),count}))}
+  }
+  function paint(op){
+    const {tex,ctx,pixels}=textureData(op.index)
+    ensure(tex.internal,'Pixel editing requires an embedded texture')
+    const {width,height,data}=pixels
+    if(op.type==='pixels'){
+      ensure(Array.isArray(op.points)&&op.points.length>0&&op.points.length<=8192,'Provide 1 to 8192 pixels')
+      for(const [x,y,color] of op.points){
+        ensure(Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&y>=0&&x<width&&y<height,'Pixel outside texture')
+        data.set(pixelColor(color).slice(1).match(/../g).map(c=>parseInt(c,16)),(y*width+x)*4)
+      }
+    }else{
+      const from=parseInt(pixelColor(op.from).slice(1),16)
+      const to=pixelColor(op.to).slice(1).match(/../g).map(c=>parseInt(c,16))
+      let found=false
+      for(let i=0;i<data.length;i+=4)if(rgba(data,i)===from){data.set(to,i);found=true}
+      ensure(found,'Source color not found')
+    }
+    ctx.putImageData(pixels,0,0)
+    tex.updateChangesAfterEdit()
+  }
+  function boxLayout(pack=false,gap=1){
+    ensure(Number.isInteger(gap)&&gap>=0&&gap<=16,'Invalid UV gap')
+    const w=Project.texture_width,h=Project.texture_height
+    ensure(Cube.all.length<=1500 && Project.textures.length<=1,'Expected at most 1500 cubes and one texture')
+    const boxes=Cube.all.map(c=>{
+      ensure(c.box_uv,'Only Box UV cubes supported')
+      const [x,y,z]=c.to.map((n,i)=>n-c.from[i])
+      ensure([x,y,z,...c.uv_offset].every(Number.isInteger)&&Math.min(x,y,z)>0,'Use positive integer Box UV dimensions and integer offsets')
+      return {id:c.uuid,u:c.uv_offset[0],v:c.uv_offset[1],x,y,z,width:2*(x+z),height:y+z}
+    })
+    const overlaps=[],outside=[]
+    let count=0
+    const strips=b=>[[b.u+b.z,b.v,2*b.x,b.z],[b.u,b.v+b.z,b.width,b.y]]
+    for(const [i,b] of boxes.entries()){
+      if(b.u<0||b.v<0||b.u+b.width>w||b.v+b.height>h)outside.push(b.id)
+      for(let j=0;j<i;j++){
+        const t=boxes[j]
+        if(b.u+b.width<=t.u||t.u+t.width<=b.u||b.v+b.height<=t.v||t.v+t.height<=b.v)continue
+        if(strips(b).some(([x,y,w,h])=>strips(t).some(([a,b,c,d])=>x<a+c&&a<x+w&&y<b+d&&b<y+h))){
+          count++
+          if(overlaps.length<100)overlaps.push([t.id,b.id])
+        }
+      }
+    }
+    if(pack){
+      ensure(!outside.length,'Fix UV bounds before packing')
+      const t=Project.textures.length?textureData(0):null
+      if(t)ensure(t.tex.internal&&t.pixels.width===w&&t.pixels.height===h,'Packing requires an embedded texture at UV resolution')
+      let u=0,v=0,row=0
+      for(const b of boxes.sort((a,b)=>b.height-a.height||b.width-a.width)){
+        if(u+b.width>w){u=0;v+=row+gap;row=0}
+        ensure(b.width<=w&&v+b.height<=h,'Shelf layout does not fit. Reduce gap or enlarge the texture')
+        b.dest=[u,v]
+        u+=b.width+gap
+        row=Math.max(row,b.height)
+      }
+      if(t){
+        const out=t.ctx.createImageData(w,h)
+        for(const b of boxes)for(const [x,y,width,height] of strips(b))for(let j=0;j<height;j++){
+          const offset=((y+j)*w+x)*4
+          out.data.set(t.pixels.data.subarray(offset,offset+width*4),((b.dest[1]+y-b.v+j)*w+b.dest[0]+x-b.u)*4)
+        }
+        t.ctx.putImageData(out,0,0)
+        t.tex.updateChangesAfterEdit()
+      }
+      for(const b of boxes)byId(Cube.all,b.id).uv_offset.splice(0,2,...b.dest)
+    }
+    return {tab:Project.uuid,total:boxes.length,count,overlaps,outside}
+  }
+  function edit(a){
+    checkEdit(a)
+    ensure(Array.isArray(a.operations)&&a.operations.length&&a.operations.length<=100,'Expected 1 to 100 operations')
+    const ops=a.operations
+    const aspects=()=>({
+      elements:Project.elements.slice(),groups:Group.all.slice(),outliner:true,
+      ...(ops.some(o=>o.type==='keyframe')?{animations:Project.animations.slice()}:{}),
+      ...(ops.some(o=>['pixels','recolor','pack_uv'].includes(o.type))?{textures:Project.textures.slice(),bitmap:true}:{})
+    })
+    const undo=Project.undo,ids=new Map()
+    const ref=id=>ids.get(id)||id
+    undo.initEdit(aspects())
+    try{
+      // Native rollback needs a fresh list containing newly created objects.
+      for(const op of ops){
+        if(op.type==='cube'||op.type==='bone'){
+          const bone=op.type==='bone'
+          const C=bone?Group:Cube
+          const parent=op.parent===undefined||op.parent==='root'?'root':byId(Group.all,ref(op.parent))
+          const props={}
+          if(op.name!==undefined){
+            ensure(typeof op.name==='string'&&/^[A-Za-z0-9_.-]{1,80}$/.test(op.name),'Invalid node name')
+            props.name=op.name
+          }
+          if(bone&&props.name)ensure(!Group.all.some(g=>g.name===props.name&&g.uuid!==ref(op.id)),'Duplicate bone name')
+          for(const k of ['origin','rotation'])if(op[k]!==undefined)props[k]=vec(op[k])
+          if(!bone){
+            for(const k of ['from','to'])if(op[k]!==undefined)props[k]=vec(op[k])
+            if(op.uv!==undefined)props.uv_offset=vec(op.uv,2)
+          }
+          let node
+          if(op.id){
+            node=byId(C.all,ref(op.id))
+            for(let p=parent;p&&p!=='root';p=p.parent)ensure(p!==node,'Cyclic parent')
+            node.extend(props)
+            if(op.parent!==undefined)node.addTo(parent)
+          }else{
+            ensure(props.name&&(bone||(props.from&&props.to)),'Creation requires name and cube bounds')
+            node=new C(props).addTo(parent).init()
+            if(!bone&&Project.textures.length)for(const face of Object.values(node.faces))face.texture=Project.textures[0].uuid
+            if(op.as){
+              ensure(typeof op.as==='string'&&!ids.has(op.as),'Duplicate alias')
+              ids.set(op.as,node.uuid)
+            }
+          }
+          if(op.move){
+            const d=vec(op.move)
+            for(const key of bone?['origin']:['origin','from','to'])for(let i=0;i<3;i++)node[key][i]+=d[i]
+          }
+          if(!bone)ensure(node.to.every((n,i)=>n>=node.from[i]),'Reversed cube bounds')
+        }else if(op.type==='delete_cube'){
+          byId(Cube.all,ref(op.id)).remove(false)
+        }else if(op.type==='pixels'||op.type==='recolor'){
+          paint(op)
+        }else if(op.type==='pack_uv'){
+          boxLayout(true,op.gap)
+        }else if(op.type==='keyframe'){
+          ensure(typeof op.animation==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(op.animation),'Invalid animation name')
+          ensure(['rotation','position','scale'].includes(op.channel)&&Number.isFinite(op.time)&&op.time>=0&&op.time<=3600,'Invalid keyframe')
+          const bone=byId(Group.all,ref(op.bone))
+          const value=op.remove?null:vec(op.value)
+          let anim=Project.animations.find(x=>x.name===op.animation)
+          if(!anim){
+            ensure(!op.remove,'Missing animation')
+            anim=new BBAnimation({name:op.animation,length:Math.max(op.time,1),loop:op.loop?'loop':'once'}).add(false)
+          }
+          const animator=anim.getBoneAnimator(bone)
+          const prev=animator[op.channel].find(k=>Math.abs(k.time-op.time)<0.00001)
+          if(op.remove)ensure(prev,'Missing keyframe')
+          if(prev)prev.remove()
+          if(!op.remove){
+            const [x,y,z]=value
+            animator.addKeyframe({channel:op.channel,time:op.time,interpolation:'linear',data_points:[{x,y,z}]})
+            anim.length=Math.max(anim.length,op.time)
+          }
+          anim.saved=false
+        }else throw Error('Unknown operation')
+      }
+      Canvas.updateAll()
+      undo.finishEdit('MCP batch ('+ops.length+')',aspects())
+      mcpEdits.add(undo.history[undo.index-1])
+    }catch(e){
+      if(undo.current_save){
+        undo.current_save.aspects=aspects()
+        undo.cancelEdit(true)
+      }
+      throw e
+    }
+    return {...sceneState(),created:Object.fromEntries(ids)}
+  }
+  function bedrockExport(){
+    ensure(Project&&Format.id==='bedrock','Expected a Bedrock model')
+    ensure(Project.textures.every(t=>!t.error),'Fix missing textures before exporting')
+    const geometry=Codecs.bedrock.compile({raw:true})
+    const animations=Object.create(null)
+    for(const anim of Project.animations){
+      ensure(!Object.hasOwn(animations,anim.name),'Duplicate animation name')
+      animations[anim.name]=typeof AnimationCodec!=='undefined'?AnimationCodec.codecs.bedrock.compileAnimation(anim):anim.compileBedrockAnimation()
+    }
+    return {tab:Project.uuid,geometry,animation:{format_version:'1.8.0',animations},
+      textures:Project.textures.map(t=>t.getDataURL())}
+  }
+  async function compareImages({images}) {
+    const [a,b]=await Promise.all(images.map(async src=>{
+      const img=new Image()
+      img.src=src
+      await img.decode()
+      return img
+    }))
+    const w=a.width,h=a.height
+    ensure(w===b.width&&h===b.height&&w*h<=1048576,'Use two equal-size PNG views up to one megapixel')
+    const temp=surface(w,h),ctx=temp.getContext('2d')
+    function pixels(img){
+      ctx.clearRect(0,0,w,h)
+      ctx.drawImage(img,0,0)
+      return ctx.getImageData(0,0,w,h)
+    }
+    const l=pixels(a),r=pixels(b),diff=ctx.createImageData(w,h)
+    let changed=0
+    for(let i=0;i<l.data.length;i+=4){
+      if(rgba(l.data,i)===rgba(r.data,i))continue
+      changed++
+      diff.data.set(!r.data[i+3]?[255,88,105,255]:!l.data[i+3]?[85,229,177,255]:[255,192,79,255],i)
+    }
+    ctx.putImageData(diff,0,0)
+    const out=surface(w*3,h+36),c=out.getContext('2d')
+    c.fillStyle='#202731';c.fillRect(0,0,out.width,out.height)
+    c.textAlign='center';c.fillStyle='#e3eaf1';c.font='bold 14px sans-serif'
+    ;[a,b,temp].forEach((img,i)=>{
+      c.drawImage(img,i*w,0)
+      c.fillText(['BEFORE','AFTER','CHANGED PIXELS'][i],(i+0.5)*w,h+20,w-4)
+    })
+    return {data:out.toDataURL(),changed,total:w*h}
+  }
+  function attachPreview(a){
+    ensure(Project&&Format.id==='bedrock','Open a Bedrock model')
+    const scene=new THREE.Scene(),held=new THREE.Group()
+    const grip=vec(a.grip||[0,0,0]),offset=vec(a.offset||[0,0,0])
+    const rotation=vec(a.rotation||[0,0,0])
+    const scale=a.scale??1
+    ensure(Number.isFinite(scale)&&scale>0&&scale<=8,'Scale must be positive and at most 8')
+    const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true})
+    const out=surface(1024,554),ctx=out.getContext('2d')
+    const owned=[]
+    function part(x,y,z,w,h,d,color){
+      const g=new THREE.BoxGeometry(w,h,d),m=new THREE.MeshLambertMaterial({color})
+      owned.push(g,m)
+      const mesh=new THREE.Mesh(g,m)
+      mesh.position.set(x,y,z)
+      scene.add(mesh)
+      return mesh
+    }
+    try{
+      renderer.setSize(512,512)
+      renderer.setClearColor(0x202731)
+      scene.add(new THREE.AmbientLight(0xffffff,0.5))
+      const key=new THREE.DirectionalLight(0xffffff,0.62)
+      key.position.set(8,24,-16)
+      scene.add(key)
+      for(const c of Project.elements){
+        const mesh=c.mesh
+        if(!mesh?.geometry||c.visibility===false)continue
+        let visible=true
+        for(let p=mesh;p;p=p.parent)if(!p.visible)visible=false
+        if(!visible)continue
+        mesh.updateWorldMatrix(true,false)
+        const copy=new THREE.Mesh(mesh.geometry,mesh.material)
+        mesh.matrixWorld.decompose(copy.position,copy.quaternion,copy.scale)
+        copy.position.sub(new THREE.Vector3(...grip))
+        held.add(copy)
+      }
+      ensure(held.children.length,'No visible geometry')
+      held.scale.setScalar(scale)
+      held.rotation.set(...rotation.map(n=>n*Math.PI/180))
+      scene.add(held)
+      const body=[part(0,28,0,8,8,8,0xb3bdc9),part(0,18,0,8,12,4,0x50728e),
+        part(-6,18,0,4,12,4,0x7796ab),part(2,6,0,4,12,4,0x46566f),part(-2,6,0,4,12,4,0x46566f)]
+      const arm=part(6,21,-5.5,4,4,12,0x7796ab)
+      const hand=part(6,21,-11.5,4,4,3,0xb3bdc9)
+      function place(x,y,z){
+        held.position.set(x+offset[0],y+offset[1],z+offset[2])
+      }
+      place(6,21,-13)
+      const wide=new THREE.OrthographicCamera(-23,23,23,-23,0.1,400)
+      wide.position.set(-43,39,-77);wide.lookAt(0,17,-4)
+      renderer.render(scene,wide)
+      ctx.drawImage(renderer.domElement,0,0)
+      body.forEach(p=>p.visible=false)
+      arm.rotation.y=0.85;arm.rotation.x=0.35
+      arm.position.set(10.5,21.7,-15.3);hand.position.set(6,23,-19)
+      place(5,23,-21)
+      const pov=new THREE.PerspectiveCamera(70,1,0.1,200)
+      pov.position.set(0,28,0);pov.lookAt(0,19,-20)
+      renderer.render(scene,pov)
+      ctx.drawImage(renderer.domElement,512,0)
+      ctx.fillStyle='#17212d';ctx.fillRect(0,512,1024,42)
+      ctx.fillStyle='#e4ecff';ctx.textAlign='center';ctx.font='bold 15px sans-serif'
+      ctx.fillText('THIRD PERSON  /  SCALE REFERENCE',256,538)
+      ctx.fillText('FIRST PERSON  /  APPROXIMATION',768,538)
+      return {tab:Project.uuid,data:out.toDataURL()}
+    }finally{
+      owned.forEach(item=>item.dispose())
+      renderer.dispose()
+      renderer.forceContextLoss()
+    }
+  }
+
   async function dispatch(name,a,deadline) {
+    if(name==='bb_scene')return sceneState()
+    if(name==='bb_edit')return edit(a)
+    if(name==='bb_history')return history(a)
+    if(name==='bb_palette')return palette(a)
+    if(name==='bb_uv')return boxLayout()
+    if(name==='bb_export_bedrock')return bedrockExport()
+    if(name==='bb_compare')return compareImages(a)
+    if(name==='bb_attach_preview')return attachPreview(a)
     if(name==='bb_export_views')return exportViews(a)
     if(name==='bb_texture_preview')return texturePreview(a)
     if(name==='bb_tabs') return tabs()
@@ -272,7 +625,7 @@
     throw Error('Action unavailable')
   }
   Plugin.register('modelling_mcp',{
-    title:'Modelling MCP', author:'mcbe-dev',version:'1.2.0',variant:'desktop',min_version:'5.2.4',
+    title:'Modelling MCP', author:'mcbe-dev',version:'1.3.0',variant:'desktop',min_version:'5.2.4',
     description:'Inspect the editor, operate controls and export active previews using a local MCP bridge.',
     onload(){
       const path=require('path')

@@ -82,6 +82,41 @@ Run **bb_validate** on the saved file, then use **bb_tabs** to check which proje
 - **bb_export_views** uses a separate orthographic preview and the visible geometry bounds. Pause playback first. The square size ranges from 128 to 1024 pixels. Padding ranges from 2 to 30 percent of the projected bounding sphere diameter per side. The new directory under exports contains iso, front, back, left, right, top, bottom and sheet PNGs. Directions use a fixed Bedrock convention with front along negative Z and left viewed from positive X. An existing directory is rejected. Omit the bundle name for a unique directory. The MCP image response contains the sheet.
 - **bb_texture_preview** uses a zero-based texture index. Scale is an integer from 1 to 64. Omitting it targets roughly 768 pixels on the longest side without downscaling. The maximum output is 4096 pixels per side. The PNG preserves transparency.
 
+### Edit a live Bedrock project
+
+Start with `bb_scene`. Check the active tab against `bb_tabs` and use the returned tab UUID and revision in `bb_edit`. The response includes the new scene and a map of created aliases to UUIDs. A batch contains 1 to 100 ordered operations and adds one native undo entry. It changes the open project in memory. Save explicitly in Blockbench when ready.
+
+Example arguments for **bb_edit** after reading the scene
+
+```json
+{
+  "tab": "<tab UUID>",
+  "revision": "<scene revision>",
+  "operations": [
+    {"type":"bone","name":"hinge","as":"pivot","origin":[0,12,0]},
+    {"type":"cube","name":"lid","parent":"pivot","from":[-2,12,-2],"to":[2,13,2],"uv":[0,0]},
+    {"type":"keyframe","animation":"animation.lid","bone":"pivot","channel":"rotation","time":0,"value":[0,0,0]},
+    {"type":"keyframe","animation":"animation.lid","bone":"pivot","channel":"rotation","time":1,"value":[45,0,0]}
+  ]
+}
+```
+
+- **cube** and **bone** create named nodes. Supply an existing id to update one. The parent accepts a bone UUID, an earlier alias or "root". Set origin for the pivot and rotation in degrees. Set from and to to resize a cube. The move vector translates cube bounds and pivot together. On bones it moves only the pivot. **delete_cube** requires an id.
+- **keyframe** inserts or replaces a linear numeric position, rotation or scale key at a time in seconds. Use remove set to true to delete one. The loop flag applies when creating an animation. Replacing a key also replaces any expressions and interpolation settings on it.
+- **bb_palette** reports the 256 most frequent RGBA colors and their counts for texture index zero by default. Use `{"type":"pixels","index":0,"points":[[2,3,"#fa983cff"]]}` to paint up to 8192 pixels or `{"type":"recolor","from":"#fa983c","to":"#ffc974"}` for exact replacement. Six hex digits imply full opacity. Editing requires an embedded flat texture.
+- **bb_uv** counts overlapping pairs of Box UV face strips and lists the first 100 pairs plus all out-of-bounds cube IDs. Shared pixels may be intentional. Use `{"type":"pack_uv","gap":1}` to separate boxes in height order. This copies occupied strips and clears unused pixels, including any artwork outside the strips. Work on a copy. Packing supports positive integer cube dimensions, integer UV offsets and at most one embedded texture matching the UV resolution. A failed fit cancels the batch.
+- **bb_history** takes tab, revision and direction ("undo" or "redo"). It only replays an adjacent batch recorded since plugin load. Refresh the scene after manual edits, tab switches or timeouts before deciding whether to retry. The revision tracks reported scene state and undo history. It cannot detect every external file change.
+
+### Export and compare
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `bb_export_bedrock` | `{"bundle":"release"}` | Writes model.geo.json, model.animation.json and numbered texture PNGs into a fresh exports directory. This exports assets only. Resource pack definitions and in-game testing are separate steps. |
+| `bb_attach_preview` | `{"grip":[0,14,0],"scale":1,"output":"hand.png"}` | Shows a 32-unit mannequin and approximate first-person hand placement. Adjust the model-space grip point, XYZ rotation in degrees and offset. This does not simulate Bedrock attachable animations. |
+| `bb_compare` | `{"before":"v1/iso.png","after":"v2/iso.png","output":"diff.png"}` | Compares equal-size PNGs under exports, up to 1,048,576 pixels each. Returns changed and total pixel counts. Green marks additions, red marks removals and amber marks other RGBA changes. |
+
+Use matching cameras and framing for comparisons. Automatic framing in **bb_export_views** can shift the entire image when geometry bounds change.
+
 ### Replace or reload a saved tab
 
 1. Call **bb_tabs**. Check the active project's ID and file. A null file indicates a missing or inaccessible workspace model. A saved project may still have unsaved textures or animations. Check the blocked field before continuing.
