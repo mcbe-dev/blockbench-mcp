@@ -1,7 +1,7 @@
 import {resolveFile} from './workspace.mjs'
 import path from 'node:path'
 import fs from 'node:fs'
-import {randomBytes} from 'node:crypto'
+import {randomBytes,createHash} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 
 const str=(maxLength=256)=>({type:'string',minLength:1,maxLength})
@@ -10,7 +10,11 @@ const int=(minimum,maximum)=>({type:'integer',minimum,maximum})
 const filename=ext=>({...str(90),pattern:'^[a-zA-Z0-9_-]+[.]'+ext+'$'})
 const size=max=>({width:int(64,max),height:int(64,max)})
 const vector={type:'array',items:{type:'number'},minItems:3,maxItems:3}
+const session={type:'string',pattern:'^[a-f0-9]{48}$',description:'Private key from bb_claim. Routes to the reserved tab and isolates output files.'}
 const live={
+  bb_claim:['Reserve an open Bedrock tab by UUID from bb_tabs. Use one session per artwork. Each request renews the idle timeout.',{tab:str(),agent:{...str(64),pattern:'^[a-zA-Z0-9_-]+$'},minutes:int(1,120)},['tab','agent']],
+  bb_release:['Release a reservation without saving or closing the project.',{session},['session']],
+  bb_checkpoint:['Create an embedded editable project copy in this session output folder. Use a fresh bb_scene revision.',{session,revision:str(),output:filename('bbmodel')},['session','revision','output']],
   bb_scene:['Read the active Bedrock tab, live node UUIDs, transforms, keyframes, history and edit revision.',{}],
   bb_edit:['Apply one undoable Bedrock edit. Use tab and revision from bb_scene. Operations: cube, bone, delete_cube, pixels, recolor, pack_uv, keyframe. IDs may reference an earlier creation alias.',{
     tab:str(),revision:str(),operations:{type:'array',minItems:1,maxItems:100,items:{type:'object',additionalProperties:false,required:['type'],properties:{
@@ -41,6 +45,13 @@ const live={
     {target:choice('model','window'),output:filename('png'),...size(2048)}],
   bb_export_gif:['Save a turntable or current animation GIF. Defaults to 384 px, 24 frames at 10 fps. Maximum recording time is six seconds.',
     {mode:choice('turntable','animation'),output:filename('gif'),...size(640),frames:int(2,72),fps:int(2,24),speed:int(1,100),background:{type:'string',pattern:'^#[0-9a-fA-F]{6}$'}}]
+}
+for(const name of ['bb_scene','bb_edit','bb_history','bb_palette','bb_uv','bb_export_bedrock',
+  'bb_export_views','bb_texture_preview','bb_attach_preview','bb_screenshot','bb_export_gif','bb_compare']){
+  live[name][1].session=session
+}
+function namespace(key){
+  return 'session-'+createHash('sha256').update(key).digest('hex').slice(0,32)
 }
 export function registerLive(tool){
   for(const [name,[description,properties,required=[]]] of Object.entries(live))
@@ -102,28 +113,47 @@ export async function runLive(root,name,args){
   const inbox=folder(path.join(process.env.APPDATA,'ModellingBlockbench','live'))
   const id=randomBytes(16).toString('hex')
   const base=path.join(inbox,id)
-  const ext={bb_compare:'png',bb_attach_preview:'png',bb_texture_preview:'png',bb_screenshot:'png',bb_export_gif:'gif',bb_ui_html:'html'}[name]
-  const file=ext&&path.join(folder(path.join(root,'exports')),args.output||name+'-'+id.slice(0,12)+'.'+ext)
+  const key=args.session
+  const relativeDir=key?'exports/'+namespace(key):'exports'
+  function outputs(){
+    const base=folder(path.join(root,'exports'))
+    return key?folder(path.join(base,namespace(key))):base
+  }
+  const ext={bb_checkpoint:'bbmodel',bb_compare:'png',bb_attach_preview:'png',bb_texture_preview:'png',bb_screenshot:'png',bb_export_gif:'gif',bb_ui_html:'html'}[name]
+  const file=ext&&path.join(outputs(),args.output||name+'-'+id.slice(0,12)+'.'+ext)
   if(file&&fs.existsSync(file))throw Error('Output already exists')
-  const bundle=['bb_export_views','bb_export_bedrock'].includes(name)&&path.join(folder(path.join(root,'exports')),args.bundle||'views-'+id.slice(0,12))
+  const bundle=['bb_export_views','bb_export_bedrock'].includes(name)&&path.join(outputs(),args.bundle||'views-'+id.slice(0,12))
   if(bundle&&fs.existsSync(bundle))throw Error('Bundle already exists')
   if(name==='bb_compare'){
     args={images:[args.before,args.after].map(relative=>{
-      const f=resolveFile(root,'exports/'+relative,'.png')
+      const f=resolveFile(root,relativeDir+'/'+relative,'.png')
       if(fs.statSync(f).size>8000000)throw Error('PNG too large')
       const data=fs.readFileSync(f)
       if(data.length<24||data.toString('hex',0,8)!=='89504e470d0a1a0a'||data.readUInt32BE(16)*data.readUInt32BE(20)>1048576)throw Error('Expected a PNG up to one megapixel')
       return 'data:image/png;base64,'+data.toString('base64')
     })}
   }
-  const deadline=Date.now()+((bundle||ext==='gif')?17000:6500)
+  const waitUntil=Date.now()+((key||name==='bb_claim'||name==='bb_tabs')?16000:0)
   const mailbox=path.join(inbox,'inbox.json')
   const lock=path.join(inbox,'writer.lock')
   if(!fs.existsSync(mailbox))throw Error('Install or reload the Modelling MCP plugin in Blockbench')
-  if(fs.existsSync(lock)&&Date.now()-fs.statSync(lock).mtimeMs>30000)fs.rmSync(lock,{force:true})
-  try{fs.writeFileSync(lock,id,{flag:'wx'})}catch{throw Error('Editor busy. Retry after the current capture.')}
+  for(;;){
+    try{fs.writeFileSync(lock,id,{flag:'wx'});break}catch(e){
+      if(e.code!=='EEXIST')throw e
+      const stat=fs.statSync(lock,{throwIfNoEntry:false})
+      if(stat&&Date.now()-stat.mtimeMs>30000){
+        fs.rmSync(lock,{force:true})
+        continue
+      }
+      if(Date.now()>=waitUntil)throw Error('Editor busy. Retry after the current capture.')
+      await wait(50+Math.random()*80)
+    }
+  }
   try{
-    fs.writeFileSync(mailbox,JSON.stringify({id,deadline,name,args}))
+    const deadline=Date.now()+((bundle||ext==='gif')?17000:6500)
+    // An older plugin must reject the envelope instead of silently using the foreground tab.
+    const request=key?{name:'session_request',args:{session:key,command:name,params:args}}:{name,args}
+    fs.writeFileSync(mailbox,JSON.stringify({id,deadline,...request}))
     while(!fs.existsSync(base+'.res')){
       if(Date.now()>deadline)throw Error('No editor reply. Open Blockbench, load modelling_mcp.js, allow the live folder and keep the window visible. Check the editor before retrying.')
       await wait(65)
@@ -162,6 +192,11 @@ export async function runLive(root,name,args){
       return {source:'editor',tab:result.tab,bundle,views:images.slice(0,-1).map(([dest])=>dest),
         file:sheet,bytes:bytes.length,mimeType:'image/png'}
     }
+    if(name==='bb_checkpoint'){
+      if(result.model?.meta?.model_format!=='bedrock'||!Array.isArray(result.model.elements))throw Error('Invalid checkpoint')
+      fs.writeFileSync(file,JSON.stringify(result.model,null,2)+'\n',{flag:'wx'})
+      return {tab:result.tab,file,workspaceFile:relativeDir+'/'+args.output}
+    }
     if(!ext)return result
     if(ext==='html'){
       const {html,count}=result
@@ -185,8 +220,11 @@ export function content(root,name,reply){
   const parts=[{type:'text',text:JSON.stringify(reply)}]
   const {file,bytes,mimeType}=reply.data??{}
   const ext=['bb_attach_preview','bb_compare','bb_export_views','bb_texture_preview','bb_screenshot'].includes(name)?'png':name==='bb_export_gif'?'gif':null
+  const dir=file&&(name==='bb_export_views'?path.dirname(path.dirname(file)):path.dirname(file))
+  const base=path.join(root,'exports')
+  const allowed=dir===base||(dir&&path.dirname(dir)===base&&/^session-[a-f0-9]{32}$/.test(path.basename(dir)))
   if(ext && mimeType==='image/'+ext && bytes<=3000000 &&
-    (name==='bb_export_views'?path.dirname(path.dirname(file))===path.join(root,'exports')&&path.basename(file)==='sheet.png':path.dirname(file)===path.join(root,'exports')) && fs.realpathSync(file)===file &&
+    allowed && (name!=='bb_export_views'||path.basename(file)==='sheet.png') && fs.realpathSync(file)===file &&
     path.extname(file)==='.'+ext && fs.statSync(file).size===bytes){
     parts.push({type:'image',mimeType,data:fs.readFileSync(file).toString('base64')})
   }

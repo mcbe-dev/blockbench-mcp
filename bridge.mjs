@@ -56,7 +56,7 @@ function tabInfo(t){
       }
     }catch{blocked='Cannot verify embedded textures'}
   }
-  return {id:t.id,name:t.name,file,active:t.active,saved:t.saved,blocked}
+  return {id:t.id,name:t.name,reservation:t.reservation??null,file,active:t.active,saved:t.saved,blocked}
 }
 function windows(close=false){
   const command=String.raw`$p=@(Get-Process -Name Blockbench -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId -and $_.Path -eq "$env:LOCALAPPDATA\Programs\Blockbench\Blockbench.exe" -and $_.MainWindowHandle -ne 0 }); ${close?'if ($p.Count -eq 1) { $p[0].CloseMainWindow() } else { "False" }':'$p.Count'}`
@@ -147,7 +147,7 @@ async function agent(){
 async function call(name,args){
   if(process.env.BLOCKBENCH_DIRECT==='1') return {transport:'direct',data:await action(name,args)}
   const token=key()
-  for(let i=0;i<20;i++){
+  for(let i=0;i<300;i++){
     const s=net.connect(pipe+'Client')
     let sent=false
     try{
@@ -167,7 +167,7 @@ async function call(name,args){
       const retryRead=sent && i<2 && ['bb_status','bb_list','bb_inspect'].includes(name)
         && (['EPIPE','ECONNRESET'].includes(e.code)||e.message==='Relay disconnected')
       if(!retryRead&&(sent||!['EBUSY','ENOENT'].includes(e.code)))throw e
-      await wait(200)
+      await wait(180+Math.random()*40)
     }finally{s.destroy()}
   }
   throw Error('Relay busy')
@@ -181,7 +181,7 @@ async function stdio(){
       if(!Object.hasOwn(req,'id'))continue
       id=req.id
       switch(req.method){
-        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.4.0'}}});break
+        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.5.0'}}});break
         case 'ping':reply({result:{}});break
         case 'tools/list':reply({result:{tools}});break
         case 'tools/call':

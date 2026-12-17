@@ -32,8 +32,8 @@ const file='sample.bbmodel',output='test_'+randomBytes(10).toString('hex')+'.bbm
 
 try{
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18'})).protocolVersion,'2025-06-18')
-  assert.equal((await rpc('tools/list')).tools.length,26)
-  console.log(await call('bb_status'))
+  assert.equal((await rpc('tools/list')).tools.length,29)
+  if(!process.env.BLOCKBENCH_TEST_OFFLINE)console.log(await call('bb_status'))
   assert.ok((await call('bb_list')).data.includes(file))
   const nested='pack one/models/sample.bbmodel'
   const folder=path.join(root,'pack one','models')

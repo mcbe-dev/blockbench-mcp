@@ -216,7 +216,7 @@
   }
   function tabs() {
     return ModelProject.all.map(tab=>({
-      id:tab.uuid,name:tab.name,path:tab.save_path||null,active:Project===tab,
+      id:tab.uuid,name:tab.name,reservation:owner(tab)?{agent:owner(tab).agent,expires:owner(tab).expires}:null,path:tab.save_path||null,active:Project===tab,
       saved:tab.saved===true,embedded:embedded(tab),blocked:tabBlocker(tab)
     }))
   }
@@ -600,6 +600,84 @@
     }
   }
 
+  // Reservations are local to this plugin instance. Never return another client's key.
+  const leases=new Map()
+  function prune(){
+    for(const [key,l] of leases){
+      if(l.expires<=Date.now()||!ModelProject.all.includes(l.project))leases.delete(key)
+    }
+  }
+  function owner(project){
+    return [...leases.values()].find(l=>l.project===project)
+  }
+  function idle(p){
+    return !p||(!p.locked&&!p.EditSession&&!p.undo?.current_save)
+  }
+  async function route(name,args,deadline){
+    prune()
+    if(name==='bb_claim'){
+      const project=byId(ModelProject.all,args.tab)
+      ensure(project.format?.id==='bedrock'&&idle(project),'Expected an idle Bedrock tab')
+      const same=p=>p.save_path&&project.save_path&&require('path').relative(p.save_path,project.save_path)===''
+      ensure(!owner(project)&&![...leases.values()].some(l=>same(l.project)),'Project already reserved')
+      const session=require('crypto').randomBytes(24).toString('hex')
+      const minutes=args.minutes??30
+      const lease={project,agent:args.agent,duration:minutes*60000,expires:Date.now()+minutes*60000}
+      leases.set(session,lease)
+      return {session,tab:project.uuid,expires:lease.expires}
+    }
+    if(name!=='session_request'){
+      if(leases.size){
+        ensure(!['bb_ui_interact','bb_action'].includes(name),'Global controls paused during reservations')
+        ensure(!owner(Project)||['bb_tabs','bb_actions','bb_compare'].includes(name),'Reserved tab requires a session')
+        ensure(name!=='replace_saved_project','Tab replacement paused during reservations')
+      }
+      return dispatch(name,args,deadline)
+    }
+    const {session,command,params}=args
+    const lease=leases.get(session)
+    ensure(lease,'Unknown or expired session. Check bb_tabs and claim again')
+    const target=lease.project
+    if(command==='bb_release'){
+      leases.delete(session)
+      return {released:true,tab:target.uuid}
+    }
+    ensure(['bb_scene','bb_edit','bb_history','bb_palette','bb_uv','bb_export_bedrock',
+      'bb_export_views','bb_texture_preview','bb_attach_preview','bb_screenshot','bb_export_gif',
+      'bb_compare','bb_checkpoint'].includes(command)&&params.target!=='window','Unsupported session operation')
+    ensure(!params.tab||params.tab===target.uuid,'Session tab mismatch')
+    lease.expires=Date.now()+lease.duration
+    if(command==='bb_compare')return compareImages(params)
+    const previous=Project
+    ensure(idle(previous)&&idle(target)&&!Timeline.playing&&!Screencam.processing_gif&&
+      !document.querySelector('#gif_recording_frame')&&!Blockbench.open_dialog,'Editor busy or locked')
+    try{
+      if(previous!==target){
+        target.select()
+        await new Promise(resolve=>setTimeout(resolve,32))
+      }
+      ensure(Project===target&&idle(target)&&!Timeline.playing&&Date.now()<deadline,'Could not activate reserved tab')
+      let result
+      if(command==='bb_checkpoint'){
+        ensure(sceneState().revision===params.revision,'Stale checkpoint. Refresh bb_scene')
+        ensure(!target.textures.some(t=>t.error),'Missing texture')
+        const model=Codecs.project.compile({raw:true,bitmaps:true,absolute_paths:false})
+        for(const t of model.textures){
+          ensure(t.source?.startsWith('data:image/'),'Could not embed texture')
+          delete t.path
+          delete t.relative_path
+        }
+        result={model,tab:target.uuid}
+      }else result=await dispatch(command,params,deadline)
+      ensure(Project===target&&ModelProject.all.includes(target),'Tab changed during request. Inspect before retrying')
+      return result
+    }finally{
+      // Leave a user's manual switch alone.
+      if(previous&&previous!==target&&Project===target&&ModelProject.all.includes(previous)&&idle(previous)&&idle(target))
+        previous.select()
+    }
+  }
+
   async function dispatch(name,a,deadline) {
     if(name==='bb_scene')return sceneState()
     if(name==='bb_edit')return edit(a)
@@ -625,7 +703,7 @@
     throw Error('Action unavailable')
   }
   Plugin.register('modelling_mcp',{
-    title:'Modelling MCP', author:'mcbe-dev',version:'1.3.0',variant:'desktop',min_version:'5.2.4',
+    title:'Modelling MCP', author:'mcbe-dev',version:'1.4.0',variant:'desktop',min_version:'5.2.4',
     description:'Inspect the editor, operate controls and export active previews using a local MCP bridge.',
     onload(){
       const path=require('path')
@@ -655,13 +733,13 @@
         try {
           fs.writeFileSync(inbox,'')
           let reply
-          try{reply={result:await dispatch(name,args,deadline)}}catch(e){reply={error:String(e)}}
+          try{reply={result:await route(name,args,deadline)}}catch(e){reply={error:String(e)}}
           if(Date.now()>deadline)return
           fs.writeFileSync(file(id+'.tmp'),JSON.stringify(reply))
           fs.renameSync(file(id+'.tmp'),file(id+'.res'))
         }catch(e){console.warn('Modelling MCP',String(e))}finally{busy=false}
       },160)
     },
-    onunload(){clearInterval(timer);refs.clear()}
+    onunload(){clearInterval(timer);refs.clear();leases.clear()}
   })
 })()

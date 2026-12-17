@@ -51,6 +51,33 @@ Pass workspace-relative paths such as `tide_lantern/tide.bbmodel` to open, inspe
 
 Moves translate a cube's local bounds and pivot by up to 256 units per axis. Texture replacement supports a single texture and checks the PNG signature and dimensions against the project resolution. Place the PNG under `RP/textures/entity/` beside the source model. The output embeds the PNG. Export game geometry and resource-pack files separately. Use trusted projects and images.
 
+## Concurrent artwork sessions
+
+Use one open Bedrock project tab per artwork and one reservation per agent. Agents can work on files and plan edits concurrently. One desktop plugin processes editor operations in sequence because Blockbench shares a foreground project, camera and recorder. The selected project can change briefly during a call. This is cooperative scheduling on a trusted desktop, not an operating system sandbox.
+
+Use bridge 1.5.0 and plugin 1.4.0 together. Upgrade between jobs. Reloading the plugin clears reservations. Restart the desktop agent and reconnect existing MCP clients after upgrading. No service binary change is needed.
+
+1. Open the projects before starting. Use **bb_tabs** to match each workspace file to its tab UUID. Verify unsaved projects separately. Never infer ownership from the foreground tab or the tab name alone.
+2. Call **bb_claim** with one exact tab UUID and an agent label. The label allows letters, digits, hyphens and underscores. Keep the returned session key private. The default idle timeout is 30 minutes. Set minutes from 1 to 120. Each routed call renews the reservation. The tab list shows the label and expiration in Unix milliseconds.
+3. Pass the session key on every project call. Read **bb_scene** before editing. Keep the tab and revision checks for **bb_edit** and **bb_history**. Separate agents can request identical output names in their own directories.
+4. Use **bb_checkpoint** with the latest revision to write a new editable copy with embedded textures. This leaves the original file, save path and dirty state alone. Inspect the returned workspaceFile with **bb_inspect** or **bb_validate**. Check external resources separately when moving a copy.
+5. Call **bb_release** when finished. This leaves the project open. Closing a tab or reaching the idle timeout also frees its reservation. If a key expires, verify the project again before claiming a new session.
+
+Example MCP calls for one agent
+
+| Tool | Arguments |
+| --- | --- |
+| `bb_claim` | `{"tab":"<tab UUID>","agent":"lantern","minutes":30}` |
+| `bb_scene` | `{"session":"<private key>"}` |
+| `bb_edit` | `{"session":"<private key>","tab":"<tab UUID>","revision":"<scene revision>","operations":[{"type":"cube","id":"<cube UUID>","move":[0,1,0]}]}` |
+| `bb_export_views` | `{"session":"<private key>","bundle":"review"}` |
+| `bb_checkpoint` | `{"session":"<private key>","revision":"<updated revision>","output":"work.bbmodel"}` |
+| `bb_release` | `{"session":"<private key>"}` |
+
+Session routing also covers **bb_palette**, **bb_uv**, **bb_texture_preview**, **bb_attach_preview**, **bb_screenshot** (model only), **bb_export_gif**, **bb_export_bedrock** and **bb_compare**. Output and comparison paths are relative to a unique `exports/session-<id>/` folder. Existing files are never overwritten. The output folder survives release. Keep the returned paths for later review.
+
+The plugin rejects conflicting reservations on the same tab or saved path. Global UI interaction, actions and tab replacement pause during reservations. Ordinary project requests without a key cannot operate on a reserved foreground tab. File commands, manual controls and application lifecycle commands are outside this mechanism. Avoid opening or closing projects or switching tabs during captures. The plugin attempts to restore the previous project unless a person has switched elsewhere. A busy editor, a long render or relay contention can still cause a timeout. Inspect the scene and existing output before retrying a write.
+
 ## Live editor tools
 
 Use the desktop build of Blockbench 5.2.4. In **File → Plugins → Load Plugin from File**, select [modelling_mcp.js](modelling_mcp.js) from this checkout. Review the local plugin prompt and the folder request for `%APPDATA%\ModellingBlockbench\live`. The plugin creates inbox.json in that folder. A single writer sends one request at a time, and the editor clears the inbox before dispatch. Wait for a capture to finish before sending another command. Granting access for one session is enough for a test. Keep the editor visible and use a single Blockbench window. When upgrading, reload Modelling MCP in the Plugins dialog and restart the Node agent and MCP client. The service executable is unchanged.
@@ -161,9 +188,12 @@ node .\test.mjs
 node .\desktop.test.mjs
 node .\live.test.mjs
 node .\tabs.test.mjs
+node .\sessions.test.mjs
 node .\validate.test.mjs
 .\build.ps1
 ```
+
+Set `$env:BLOCKBENCH_TEST_OFFLINE=1` to skip desktop status during the stdio test. The session test launches two independent CLI processes against a mock plugin with a temporary mailbox. It covers simultaneous edits, capture routing, checkpoint isolation, competing reservations, release and expiry.
 
 The first test exercises MCP over stdio with a temporary workspace in direct mode. The second simulates application launch, open and close without closing a real editor. The live test runs the plugin against a mock editor and checks the file exchange, output limits and image responses. The build compiles the service executable locally. Run `node .\service.test.mjs` on an installed system to check successive service connections. This test rejects direct-mode fallback.
 
