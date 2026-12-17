@@ -1,3 +1,4 @@
+import {vanillaParticle} from './vanilla-particle.mjs'
 import {validateModel} from './validate.mjs'
 import {listModels,resolveFile} from './workspace.mjs'
 import {registerLive,isLive,runLive,content} from './live.mjs'
@@ -35,6 +36,7 @@ tool('bb_open','Open a workspace model in Blockbench, launching if needed.',{fil
 tool('bb_validate','Check a saved model for cube, UV, ID and texture issues without opening the editor.',{file})
 tool('bb_inspect','Read cube positions, texture names, and revision without launching Blockbench.',{file})
 tool('bb_variant','Create a new copy with cube offsets and/or an embedded replacement PNG from RP/textures/entity. Does not overwrite.',{file,output:file,revision:string,texture:string,moves:{type:'array',items:{type:'object',properties:{uuid:string,by:{type:'array',items:{type:'number'},minItems:3,maxItems:3}},required:['uuid','by'],additionalProperties:false}}},['file','output','revision'])
+tool('bb_vanilla_particle','Resolve a Mojang bedrock-samples particle by release tag and identifier. Returns verified local JSON and PNG paths with provenance. Runs independently of Blockbench.',{version:string,identifier:string,offline:{type:'boolean'}},['version','identifier'])
 registerLive(tool)
 function model(f,output=false){
   return resolveFile(root,f,'.bbmodel',output)
@@ -65,6 +67,7 @@ function windows(close=false){
 export async function action(name,a={},desktop={windows,spawn,exists:fs.existsSync}){
   const t=tools.find(t=>t.name===name)
   if(!t||t.inputSchema.required.some(k=>!Object.hasOwn(a,k))||Object.keys(a).some(k=>!Object.hasOwn(t.inputSchema.properties,k))) throw Error('Invalid tool or arguments')
+  if(name==='bb_vanilla_particle')return vanillaParticle(a)
   if(name==='bb_tabs')return (await runLive(root,name,{})).map(tabInfo)
   if(name==='bb_replace_tab'){
     if(a.confirm!==true || typeof a.tab!=='string'||!a.tab)throw Error('Explicit tab ID and confirmation required')
@@ -145,6 +148,7 @@ async function agent(){
   }
 }
 async function call(name,args){
+  if(name==='bb_vanilla_particle')return {transport:'local',data:await action(name,args)}
   if(process.env.BLOCKBENCH_DIRECT==='1') return {transport:'direct',data:await action(name,args)}
   const token=key()
   for(let i=0;i<20;i++){
@@ -181,7 +185,7 @@ async function stdio(){
       if(!Object.hasOwn(req,'id'))continue
       id=req.id
       switch(req.method){
-        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.4.0'}}});break
+        case 'initialize':reply({result:{protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(req.params.protocolVersion)?req.params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'modelling-blockbench',version:'1.4.1'}}});break
         case 'ping':reply({result:{}});break
         case 'tools/list':reply({result:{tools}});break
         case 'tools/call':

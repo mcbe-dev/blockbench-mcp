@@ -51,6 +51,32 @@ Pass workspace-relative paths such as `tide_lantern/tide.bbmodel` to open, inspe
 
 Moves translate a cube's local bounds and pivot by up to 256 units per axis. Texture replacement supports a single texture and checks the PNG signature and dimensions against the project resolution. Place the PNG under `RP/textures/entity/` beside the source model. The output embeds the PNG. Export game geometry and resource-pack files separately. Use trusted projects and images.
 
+## Versioned vanilla particles
+
+Use the standalone CLI from the MCP checkout. It works while Blockbench and the desktop relay are busy. No plugin reload or service restart is needed.
+
+```powershell
+$sample = node .\vanilla-particle.mjs v1.21.90.3 minecraft:falling_dust | ConvertFrom-Json
+$effect = (Get-Content -Raw -LiteralPath $sample.json | ConvertFrom-Json).particle_effect
+$sample.textures[0].file
+$effect.components.'minecraft:particle_appearance_billboard'.uv.flipbook
+node .\vanilla-particle.mjs v1.21.90.3 minecraft:falling_dust --offline
+```
+
+The same resolver is available from Node and through the **bb_vanilla_particle** tool. New MCP clients call it locally. The bridge returns the manifest under data.
+
+```js
+import {vanillaParticle} from './vanilla-particle.mjs'
+const sample = await vanillaParticle({version:'v1.21.90.3',identifier:'minecraft:falling_dust'})
+console.log(sample.json, sample.textures[0].file)
+```
+
+The first lookup pins a [Mojang bedrock-samples](https://github.com/Mojang/bedrock-samples) release tag to a commit and caches its catalog under `%LOCALAPPDATA%\ModellingBlockbench\bedrock-samples\<version>`. The returned json path points to the original bytes, which may contain comments. The particles array lists each matched identifier, child effects and sheet paths. The textures array lists distinct PNGs and dimensions. Both arrays include pinned source URLs, Git blob IDs and SHA-256 digests.
+
+Lookup checks the description identifier even when a filename appears to match. A cold lookup with a different filename may download multiple definitions. Static texture paths and nested particle_effect.effect references are followed once per identifier. Dynamic expressions, runtime color variables and non-PNG materials require separate handling. Offline mode verifies cached bytes without network access and fails on missing dependencies. An online lookup can repair a damaged file. Original assets stay outside this repository. Consult the upstream license before redistribution.
+
+Run `node vanilla-particle.test.mjs` for isolated fixtures. Add `--online` to verify the pinned falling dust and explosion samples using the cache when available.
+
 ## Live editor tools
 
 Use the desktop build of Blockbench 5.2.4. In **File → Plugins → Load Plugin from File**, select [modelling_mcp.js](modelling_mcp.js) from this checkout. Review the local plugin prompt and the folder request for `%APPDATA%\ModellingBlockbench\live`. The plugin creates inbox.json in that folder. A single writer sends one request at a time, and the editor clears the inbox before dispatch. Wait for a capture to finish before sending another command. Granting access for one session is enough for a test. Keep the editor visible and use a single Blockbench window. When upgrading, reload Modelling MCP in the Plugins dialog and restart the Node agent and MCP client. The service executable is unchanged.
